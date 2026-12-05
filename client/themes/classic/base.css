@@ -785,10 +785,6 @@ input[type='range'] {
 .local-film-tabs {
   margin-top: 0;
 }
-.local-film-tabs button[aria-pressed='true'] {
-  border-color: var(--orange);
-  color: var(--orange);
-}
 .local-film-panel {
   margin-top: 12px;
 }
@@ -796,10 +792,11 @@ input[type='range'] {
   display: block;
   font-size: 10px;
   margin-top: 5px;
-  color: #928996;
+  color: inherit;
+  opacity: 0.88;
 }
 .playback-tabs button:focus-visible {
-  outline: 2px solid var(--orange);
+  outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
 .playback-choice {

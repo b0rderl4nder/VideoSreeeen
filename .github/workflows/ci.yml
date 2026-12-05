@@ -25,6 +25,8 @@ jobs:
       - run: npm run format:check
       - run: npm test
       - run: npm run build
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run test:theme-layout
       - run: npm run check:worker
       - run: npm run worker:check
       - run: npm run test:worker

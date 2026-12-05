@@ -1,5 +1,7 @@
 # VideoSreeeen 维护约定
 
+- 播放方式及本地影片的子选项共用 `client/playback-picker.ts` 的标签组件。增改标签使用同一选中状态、键盘操作和面板关联，主题只在共享样式入口设置视觉。修改共用控件后运行 `test:theme-layout`，覆盖各主题的交互状态和响应式布局。
+
 - 2026-11-03 统一布局：所有主题使用默认主题的应用结构、按钮位置与响应式布局；扩展主题只修改颜色、字体、材质和装饰动效。不得恢复主题专用 `PanelLayout`、搬动控件、隐藏原入口或追加主题专用网格。布局改动维护在基础层并对所有主题验证；保留 `test:theme-layout` 与 `tests/theme-layout.test.ts`。
 
 - 2026-11-01 主题维护：默认基础样式集中于 `client/themes/classic/`，扩展主题的清单、样式、效果与资产只放在各自的 `client/themes/<name>/`。通过 `manifest.ts` 自动发现和统一生命周期接入；不得在 `appearance.ts` 追加主题专属分支，或恢复顶层旧主题文件、跨主题导入、散落补丁与平行旧实现。公共能力放 `themes/core/` / `themes/shared/`，不归属某一个扩展主题。
