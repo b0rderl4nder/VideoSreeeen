@@ -31,6 +31,7 @@ export const mediaSchema = z.object({
         .positive()
         .max(4 * 1024 ** 3),
       fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+      localOnly: z.literal(true).optional(),
     })
     .optional(),
   broadcast: z
@@ -79,6 +80,7 @@ export interface Member {
   ended: boolean;
   cachePartsSupported?: boolean;
   peerFileSupported?: boolean;
+  localFilmSupported?: boolean;
   cacheWindowSupported?: boolean;
   playbackReady?: boolean;
 }
@@ -127,6 +129,7 @@ const capability = z.enum([
   'cache-window-v1',
   'playback-ready-v1',
   'peer-file-v1',
+  'local-film-v1',
 ]);
 const capabilities = z.array(capability).max(capability.options.length).optional();
 export const clientMessageSchema = z.discriminatedUnion('type', [

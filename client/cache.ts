@@ -23,19 +23,25 @@ import { mp4Bootstrap, partOffsets, type CacheParts } from '../shared/cache-part
 import { cacheTimeline, type CacheTimeline } from '../shared/cache-timeline';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { CacheRecovery, PeerFileTransferError } from './cache-recovery';
+import type { FileRelayClient } from './file-relay';
 
 const PREFIX = 'videosreeeen-';
 export type MovieOriginal = { file: File; hashes: string[] };
-export type PeerMovie = { size: number; fingerprint: string; original?: MovieOriginal };
+export type PeerMovie = {
+  size: number;
+  fingerprint: string;
+  original?: MovieOriginal;
+  localOnly?: true;
+};
 
-export async function inspectMovieOriginal(file: File, signal: AbortSignal) {
+export async function inspectMovieOriginal(file: File, signal: AbortSignal, includeBlocks = true) {
   const hash = sha256.create();
   const hashes: string[] = [];
   for (let offset = 0; offset < file.size; offset += BLOCK_SIZE) {
     signal.throwIfAborted();
     const block = new Uint8Array(await file.slice(offset, offset + BLOCK_SIZE).arrayBuffer());
     hash.update(block);
-    hashes.push(await hexDigest(block));
+    if (includeBlocks) hashes.push(await hexDigest(block));
   }
   signal.throwIfAborted();
   const raw = Array.from(hash.digest(), (byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -59,6 +65,7 @@ export class DeviceCache {
   constructor(
     private onProgress: (event: NativeCache) => void,
     private peers: RoomPeers,
+    private fileRelay: FileRelayClient,
   ) {}
   private progress(event: NativeCache) {
     this.latest = event;
@@ -171,19 +178,21 @@ export class DeviceCache {
     if (peerMovie) {
       plan = { kind: 'file', entry: 'video.mp4', files: [{ name: 'video.mp4' }] };
       const original = peerMovie.original;
+      if (peerMovie.localOnly && !original) throw new Error('请先选择与房间一致的本机影片');
       if (original) {
         this.servingOriginal = true;
         if (original.file.size !== peerMovie.size) throw new Error('本地影片大小已变化');
-        await this.peers.start(
-          [{ name: plan.entry, size: peerMovie.size }],
-          async (_file, offset) => {
-            signal.throwIfAborted();
-            return new Uint8Array(
-              await original.file.slice(offset, offset + BLOCK_SIZE).arrayBuffer(),
-            );
-          },
-          original.hashes,
-        );
+        if (!peerMovie.localOnly)
+          await this.peers.start(
+            [{ name: plan.entry, size: peerMovie.size }],
+            async (_file, offset) => {
+              signal.throwIfAborted();
+              return new Uint8Array(
+                await original.file.slice(offset, offset + BLOCK_SIZE).arrayBuffer(),
+              );
+            },
+            original.hashes,
+          );
         signal.throwIfAborted();
         const entry = URL.createObjectURL(original.file);
         this.objectUrls.push(entry);
@@ -367,16 +376,27 @@ export class DeviceCache {
         const preferred = block.ordinal % distribution.count === distribution.index;
         if (peerMovie) {
           const data = await this.recover(signal, async () => {
-            const data = await this.peers.get(file, block.offset, 5000);
+            const direct = await this.peers.get(
+              file,
+              block.offset,
+              this.fileRelay.enabled ? (this.fileRelay.receivedBytes ? 0 : 1800) : 5000,
+            );
+            if (direct) {
+              this.peerBytes += direct.length;
+              return direct;
+            }
+            signal.throwIfAborted();
+            const data = await this.fileRelay.get(block.offset, signal);
             if (!data)
               throw new PeerFileTransferError(
-                this.peers.hasOpenChannel()
-                  ? '已连接到成员，但还没有收到所需的分块。请让提供者保持页面和原片可用。'
-                  : '还未建立直连。如果重试后仍无法连接，当前网络可能不支持成员直连。',
+                this.fileRelay.enabled
+                  ? '尚未收到影片分块，请让提供者保持在线后再试。'
+                  : this.peers.hasOpenChannel()
+                    ? '已连接到成员，但还没有收到所需的分块。请让提供者保持页面和原片可用。'
+                    : '还未建立直连。如果重试后仍无法连接，当前网络可能不支持成员直连。',
               );
             return data;
           });
-          this.peerBytes += data.length;
           await store(block.offset, data);
           continue;
         }

@@ -4,6 +4,8 @@ import { clientMessageSchema, parseInvite, type Chat } from '../shared/protocol'
 import { directPlan } from '../shared/cache-plan';
 import { RoomImages, type ImageMeta } from '../server/images';
 import { BroadcastRelay } from '../server/broadcast-relay';
+import { FileRelay } from '../server/file-relay';
+import type { FileRelayAuth } from '../shared/file-relay';
 import { VoiceRelay } from '../server/voice';
 import type { RelayHello } from '../shared/broadcast-relay';
 import { RoomSources } from '../server/site-source';
@@ -14,10 +16,12 @@ interface Env {
   ASSETS: Fetcher;
   ALLOWED_ORIGINS?: string;
   ICE_SERVERS?: string;
+  FILE_RELAY?: string;
 }
 interface Connection {
-  kind?: 'broadcast-relay' | 'voice';
+  kind?: 'broadcast-relay' | 'file-relay' | 'voice';
   relayAuth?: RelayHello;
+  fileAuth?: FileRelayAuth;
   memberId?: string;
   opened: number;
   seen: number;
@@ -70,11 +74,15 @@ export default {
         p2p: true,
         roomRouting: true,
         peerFile: true,
+        localFilm: true,
+        fileRelay: env.FILE_RELAY === '1',
         voice: true,
         broadcastRelay: true,
         iceServers: JSON.parse(env.ICE_SERVERS ?? '[{"urls":"stun:stun.cloudflare.com:3478"}]'),
       });
-    else if (['/ws', '/broadcast-relay', '/voice'].includes(url.pathname)) {
+    else if (['/ws', '/broadcast-relay', '/file-relay', '/voice'].includes(url.pathname)) {
+      if (url.pathname === '/file-relay' && env.FILE_RELAY !== '1')
+        return new Response('Not found', { status: 404 });
       if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket')
         return new Response('WebSocket required', { status: 426 });
       const code = url.searchParams.get('room');
@@ -109,6 +117,7 @@ export default {
 export class WatchRoom extends DurableObject<Env> {
   private rooms = new Rooms();
   private broadcastRelay = new BroadcastRelay(this.rooms);
+  private fileRelay = new FileRelay(this.rooms);
   private voice = new VoiceRelay(this.rooms);
   private sources = new RoomSources(this.rooms);
   private chatIds: string[] = [];
@@ -150,6 +159,7 @@ export class WatchRoom extends DurableObject<Env> {
       for (const socket of ctx.getWebSockets()) {
         const c = socket.deserializeAttachment() as Connection;
         if (c?.kind === 'broadcast-relay') this.broadcastRelay.connect(socket, c.relayAuth);
+        if (c?.kind === 'file-relay') this.fileRelay.connect(socket, c.fileAuth);
         // Live voice never persists. Wake-up establishes a fresh session and jitter buffer.
         if (c?.kind === 'voice') socket.close(4001, 'voice restart');
       }
@@ -171,7 +181,9 @@ export class WatchRoom extends DurableObject<Env> {
         return new Response('请在客户端解析完整 HLS 列表', { status: 501 });
       return json(directPlan(room.media.source));
     }
-    if (this.ctx.getWebSockets().length >= 32)
+    const fileTransfer = url.pathname === '/file-relay';
+    const fileSockets = this.ctx.getWebSockets('file-relay').length;
+    if (fileTransfer ? fileSockets >= 16 : this.ctx.getWebSockets().length - fileSockets >= 32)
       return new Response('房间连接数已满', { status: 429 });
     const code = url.searchParams.get('room');
     if (!code || !/^[A-HJ-NP-Z2-9]{6}$/.test(code))
@@ -181,9 +193,10 @@ export class WatchRoom extends DurableObject<Env> {
       [client, server] = Object.values(pair);
     const now = Date.now();
     server.binaryType = 'arraybuffer';
-    this.ctx.acceptWebSocket(server);
+    this.ctx.acceptWebSocket(server, fileTransfer ? ['file-relay'] : []);
     server.serializeAttachment({
       ...(url.pathname === '/broadcast-relay' ? { kind: 'broadcast-relay' as const } : {}),
+      ...(url.pathname === '/file-relay' ? { kind: 'file-relay' as const } : {}),
       ...(url.pathname === '/voice' ? { kind: 'voice' as const } : {}),
       opened: now,
       seen: now,
@@ -208,6 +221,16 @@ export class WatchRoom extends DurableObject<Env> {
       c.seen = now;
       this.broadcastRelay.connect(socket, c.relayAuth);
       c.relayAuth = this.broadcastRelay.message(
+        socket,
+        typeof raw === 'string' ? raw : new Uint8Array(raw),
+      );
+      socket.serializeAttachment(c);
+      return;
+    }
+    if (c.kind === 'file-relay') {
+      c.seen = now;
+      this.fileRelay.connect(socket, c.fileAuth);
+      c.fileAuth = this.fileRelay.message(
         socket,
         typeof raw === 'string' ? raw : new Uint8Array(raw),
       );
@@ -251,11 +274,13 @@ export class WatchRoom extends DurableObject<Env> {
             socket,
             msg.resume,
             msg.capabilities?.includes('peer-file-v1'),
+            msg.capabilities?.includes('local-film-v1'),
           );
         }
         c.memberId = result.seat.id;
         result.seat.latencyEvents = msg.capabilities?.includes('latency-v1') === true;
         result.seat.peerFileSupported = msg.capabilities?.includes('peer-file-v1') === true;
+        result.seat.localFilmSupported = msg.capabilities?.includes('local-film-v1') === true;
         result.seat.cachePartsSupported = msg.capabilities?.includes('cache-parts-v1') === true;
         result.seat.cacheWindowSupported = msg.capabilities?.includes('cache-window-v1') === true;
         result.seat.playbackReadyEvents = msg.capabilities?.includes('playback-ready-v1') === true;
@@ -342,6 +367,11 @@ export class WatchRoom extends DurableObject<Env> {
     }
     if (c?.kind === 'broadcast-relay') {
       this.broadcastRelay.close(socket);
+      socket.close(1000, 'closed');
+      return;
+    }
+    if (c?.kind === 'file-relay') {
+      this.fileRelay.close(socket);
       socket.close(1000, 'closed');
       return;
     }

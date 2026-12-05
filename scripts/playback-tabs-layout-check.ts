@@ -51,8 +51,8 @@ try {
   await page.locator('#create-button').click();
   await closeInvitation(page);
   await page.evaluate(() => document.fonts.ready);
-  const measure = () =>
-    page.locator('.playback-tabs').evaluate((el) => ({
+  const measure = (selector = '#playback-picker > .playback-tabs') =>
+    page.locator(selector).evaluate((el) => ({
       height: el.getBoundingClientRect().height,
       buttons: [...el.querySelectorAll('button')].map((b) => {
         const box = b.getBoundingClientRect(),
@@ -86,6 +86,14 @@ try {
       for (const mode of ['screen', 'file', 'link'] as const) {
         await choosePlayback(page, mode);
         modes.push({ mode, ...(await measure()) });
+        if (mode === 'file' && !baseline) {
+          for (const local of ['match', 'transfer', 'live']) {
+            await page.locator('#local-mode-' + local).click();
+            assert.equal(await page.locator('#local-film-' + local).isVisible(), true);
+            const options = await measure('.local-film-tabs');
+            assert.ok(options.pageFits && options.buttons.every((button) => button.contentFits));
+          }
+        }
       }
       const result = { theme, width, normal, error, modes };
       proof.cases.push(result);

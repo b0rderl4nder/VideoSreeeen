@@ -15,6 +15,7 @@ await writeFile(
     include: [
       '/ws',
       '/broadcast-relay',
+      '/file-relay',
       '/voice',
       '/healthz',
       '/config',

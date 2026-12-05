@@ -782,6 +782,16 @@ input[type='range'] {
   background: #f2ae8210;
   color: #f7c09d;
 }
+.local-film-tabs {
+  margin-top: 0;
+}
+.local-film-tabs button[aria-pressed='true'] {
+  border-color: var(--orange);
+  color: var(--orange);
+}
+.local-film-panel {
+  margin-top: 12px;
+}
 .playback-tabs small {
   display: block;
   font-size: 10px;
@@ -855,6 +865,10 @@ input[type='range'] {
   .playback-tabs button > svg,
   .playback-tabs small {
     display: none;
+  }
+  .local-film-tabs small {
+    display: block;
+    font-size: 9px;
   }
   .playback-copy {
     font-size: 11px;

@@ -153,15 +153,20 @@ export class Rooms {
     socket: RoomSocket,
     resume?: string,
     peerFileSupported = false,
+    localFilmSupported = false,
   ) {
     const parsed = parseInvite(invite);
     const room = parsed && this.rooms.get(parsed.code);
     if (!room || !same(room.token, parsed!.token))
       throw new RoomError('invalid_invite', '房间不存在、邀请不正确或服务已重启');
-    if (room.media?.peerFile && !room.cleaned && !peerFileSupported)
+    if (
+      room.media?.peerFile &&
+      !room.cleaned &&
+      !(room.media.peerFile.localOnly ? localFilmSupported : peerFileSupported)
+    )
       throw new RoomError(
         'peer_file_version',
-        '房间正在使用本地文件互传，请使用支持磁盘缓存的最新版加入',
+        '房间正在播放本地影片，请使用支持当前播放方式的最新版加入',
       );
     if (resume && room.kickedResumes?.includes(createHash('sha256').update(resume).digest('hex')))
       throw new RoomError('kicked', '此成员已被房间票选移出');
@@ -371,6 +376,7 @@ export class Rooms {
         ended: seat.ended,
         cachePartsSupported: seat.cachePartsSupported === true,
         peerFileSupported: seat.peerFileSupported === true,
+        localFilmSupported: seat.localFilmSupported === true,
         cacheWindowSupported: seat.cacheWindowSupported === true,
         ...(seat.playbackReadyEvents ? { playbackReady: seat.playbackReady === true } : {}),
       })),
@@ -518,7 +524,7 @@ export class Rooms {
     if (message.type === 'signal') {
       // A cancelled generation may still have packets in flight. Drop them
       // without sending playback state or acknowledging unrelated controls.
-      if (message.epoch < room.epoch) return;
+      if (message.epoch < room.epoch || room.media?.peerFile?.localOnly) return;
       if (
         ((message.purpose ?? 'cache') === 'cache'
           ? room.mode !== 'cache'
@@ -603,11 +609,13 @@ export class Rooms {
             !/^https:\/\/videosreeeen\.local\/file\/[a-f0-9-]{36}$/.test(message.media.url))
         )
           throw new RoomError('invalid_peer_file', '本地文件互传信息无效');
-        if (message.media.peerFile && ![...room.members.values()].every((s) => s.peerFileSupported))
-          throw new RoomError(
-            'peer_file_version',
-            '本地文件互传需要房间成员全部使用支持此功能的版本',
-          );
+        if (
+          message.media.peerFile &&
+          ![...room.members.values()].every((s) =>
+            message.media.peerFile?.localOnly ? s.localFilmSupported : s.peerFileSupported,
+          )
+        )
+          throw new RoomError('peer_file_version', '房间成员需要使用支持此本地播放方式的最新版');
         if (message.media.broadcast && message.media.broadcast.host !== seat.id)
           throw new RoomError('invalid_host', '只能共享自己的画面');
         const upgrade =
@@ -698,9 +706,17 @@ export class Rooms {
         if (room.media.broadcast?.kind === 'screen')
           throw new RoomError('live_control', '屏幕共享请在原站播放器操作');
         if (room.mode === 'cache' && !this.cacheReady(room) && message.action === 'play')
-          throw new RoomError('cache_wait', '等待所有成员完整缓存同一视频');
+          throw new RoomError(
+            'cache_wait',
+            room.media.peerFile?.localOnly
+              ? '等待所有成员核对本机影片'
+              : '等待所有成员完整缓存同一视频',
+          );
         if (room.media.peerFile && (seat.cache.state !== 'ready' || room.cleaned))
-          throw new RoomError('cache_wait', '请先完成本机文件缓存');
+          throw new RoomError(
+            'cache_wait',
+            room.media.peerFile.localOnly ? '请先选择并核对本机影片' : '请先完成本机文件缓存',
+          );
         if (room.media.peerFile && message.action === 'play') room.peerFileStarted = true;
         let position = positionAt(
           room.playback.position,

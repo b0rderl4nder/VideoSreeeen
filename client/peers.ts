@@ -71,7 +71,7 @@ export class RoomPeers {
   }
   configure(room: Snapshot | null, me: string) {
     const scope =
-      room?.mode === 'cache' && !room.finished && room.media
+      room?.mode === 'cache' && !room.finished && room.media && !room.media.peerFile?.localOnly
         ? `${room.media.id}:${room.epoch}`
         : '';
     if (scope !== this.scope) {
@@ -528,6 +528,13 @@ export class RoomPeers {
   }
   hasOpenChannel() {
     return [...this.peers.values()].some((p) => p.channel?.readyState === 'open');
+  }
+  async readVerifiedBlock(offset: number) {
+    const block = this.inventory.get(keyOf(0, offset)),
+      read = this.read;
+    if (!block || !read || !this.validBlock(0, offset)) return null;
+    const data = await read(0, offset);
+    return this.inventory.get(keyOf(0, offset)) === block ? { hash: block.hash, data } : null;
   }
   distribution() {
     const ids = (

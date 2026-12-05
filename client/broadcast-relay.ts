@@ -35,6 +35,9 @@ export class BroadcastRelayClient {
   private retryAt = 0;
   private buffering = true;
   private bufferTarget = 2.5;
+  private fileEnding = false;
+  private flushFileEnd?: () => void;
+  private inputEnded = false;
   private lastAckAt = 0;
   private pendingAck?: { session: string; sequence: number };
   private stalls = 0;
@@ -57,7 +60,10 @@ export class BroadcastRelayClient {
       if (!this.active() || this.publisher || this.room?.playback.paused || this.buffering) return;
       this.stalls++;
       this.buffering = true;
-      this.bufferTarget = Math.min(5, this.bufferTarget + 0.5);
+      this.bufferTarget = Math.min(
+        this.room?.media?.broadcast?.kind === 'file' ? 12 : 5,
+        this.bufferTarget + 0.5,
+      );
       video.pause();
       this.state = 'buffering';
       this.changed();
@@ -120,7 +126,7 @@ export class BroadcastRelayClient {
       this.scope = scope;
       this.bytes = 0;
       this.stalls = 0;
-      this.bufferTarget = 2.5;
+      this.bufferTarget = media?.broadcast?.kind === 'file' ? 5 : 2.5;
     }
     this.room = room;
     this.publisher = media?.broadcast?.host === me;
@@ -178,7 +184,15 @@ export class BroadcastRelayClient {
             this.audiences = message.count;
             this.changed();
           } else if (message.type === 'start' && !this.publisher) this.decode(message);
-          else if (message.type === 'end' && !this.publisher) {
+          else if (
+            message.type === 'file-end' &&
+            !this.publisher &&
+            message.session === this.session
+          ) {
+            this.inputEnded = true;
+            this.pump();
+            this.playBuffered();
+          } else if (message.type === 'end' && !this.publisher) {
             this.clearDecoder();
             this.state = 'buffering';
             this.changed();
@@ -201,10 +215,26 @@ export class BroadcastRelayClient {
     if (this.recorder && this.recorder.state !== 'inactive') this.recorder.stop();
     this.recorder = undefined;
     this.pendingEncoding = 0;
+    this.fileEnding = false;
+    this.flushFileEnd = undefined;
+  }
+  finishFile() {
+    if (!this.publisher || this.room?.media?.broadcast?.kind !== 'file' || !this.recorder)
+      return false;
+    this.fileEnding = true;
+    if (this.recorder.state === 'inactive') this.flushFileEnd?.();
+    else this.recorder.stop();
+    return true;
+  }
+  restartFile() {
+    if (!this.publisher || this.room?.media?.broadcast?.kind !== 'file') return;
+    this.stopEncoder();
+    this.send({ type: 'configure' });
   }
   private encode(socket: WebSocket, audiences: string[][]) {
     this.audiences = audiences.length;
     this.changed();
+    if (this.fileEnding) return;
     if (!audiences.length || !this.local?.active) {
       this.stopEncoder();
       return;
@@ -261,6 +291,20 @@ export class BroadcastRelayClient {
     recorder.onerror = () => {
       if (this.recorder === recorder) this.fail();
     };
+    let ended = false;
+    this.flushFileEnd = recorder.onstop = () => {
+      void pending.then(() => {
+        if (
+          !ended &&
+          this.socket === socket &&
+          this.fileEnding &&
+          generation === this.encodingGeneration
+        ) {
+          ended = true;
+          this.send({ type: 'file-end', session });
+        }
+      });
+    };
     recorder.start(RELAY_CHUNK_MS);
   }
   private decode(start: RelayStart) {
@@ -316,21 +360,39 @@ export class BroadcastRelayClient {
   }
   private playBuffered() {
     const ranges = this.buffer?.buffered;
-    if (!this.active() || !ranges?.length || this.room?.playback.paused) return;
-    const start = ranges.start(ranges.length - 1),
-      end = ranges.end(ranges.length - 1);
+    if (
+      !this.active() ||
+      !ranges?.length ||
+      this.room?.playback.paused ||
+      (this.inputEnded && this.video.ended)
+    )
+      return;
+    let index = ranges.length - 1;
+    for (let i = 0; i < ranges.length; i++) {
+      if (ranges.end(i) > this.video.currentTime + 0.05) {
+        index = i;
+        break;
+      }
+    }
+    const start = ranges.start(index),
+      end = ranges.end(index);
     if (this.video.currentTime < start - 0.05) this.video.currentTime = Math.min(end, start + 0.05);
-    if (this.buffering && end - this.video.currentTime < this.bufferTarget) {
+    if (this.buffering && !this.inputEnded && end - this.video.currentTime < this.bufferTarget) {
       if (!this.video.paused) this.video.pause();
       return;
     }
     this.buffering = false;
-    if (end - this.video.currentTime > 12)
+    if (!this.inputEnded && end - this.video.currentTime > Math.max(12, this.bufferTarget + 3))
       this.video.currentTime = Math.max(start, end - this.bufferTarget);
     if (this.video.readyState >= 2) {
       const ahead = end - this.video.currentTime;
-      this.video.playbackRate =
-        ahead > this.bufferTarget + 1 ? 1.03 : ahead < this.bufferTarget - 0.8 ? 0.98 : 1;
+      this.video.playbackRate = this.inputEnded
+        ? 1
+        : ahead > this.bufferTarget + 1
+          ? 1.03
+          : ahead < this.bufferTarget - 0.8
+            ? 0.98
+            : 1;
       this.state = 'receiving';
       if (this.video.paused) this.play();
       this.changed();
@@ -361,7 +423,10 @@ export class BroadcastRelayClient {
         }
       }
       const packet = this.queue.shift();
-      if (!packet) return;
+      if (!packet) {
+        if (this.inputEnded) this.source.endOfStream();
+        return;
+      }
       this.queuedBytes -= packet.bytes.length;
       this.currentPacket = packet;
       buffer.appendBuffer(packet.bytes.slice().buffer as ArrayBuffer);
@@ -373,6 +438,7 @@ export class BroadcastRelayClient {
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(message));
   }
   private clearDecoder() {
+    this.inputEnded = false;
     this.source = undefined;
     this.buffer = undefined;
     this.queue = [];
