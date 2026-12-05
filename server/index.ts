@@ -10,6 +10,7 @@ import { ImageFiles } from './image-files';
 import { once } from 'node:events';
 import { MediaRelay } from './media';
 import { BroadcastRelay } from './broadcast-relay';
+import { FileRelay } from './file-relay';
 import { VoiceRelay } from './voice';
 import { RoomSources } from './site-source';
 import { fetchSiteMetadata } from './site-fetch';
@@ -19,6 +20,7 @@ export function createApp(
     now?: () => number;
     origins?: string[];
     broadcastRelay?: boolean;
+    fileRelay?: boolean;
   } = {},
 ) {
   const rooms = new Rooms(options.now);
@@ -26,6 +28,7 @@ export function createApp(
     images = new RoomImages(rooms, imageFiles);
   const relay = new MediaRelay(rooms);
   const broadcastRelay = new BroadcastRelay(rooms);
+  const fileRelay = new FileRelay(rooms);
   const voice = new VoiceRelay(rooms);
   const sources = new RoomSources(rooms, fetchSiteMetadata);
   const root = resolve(fileURLToPath(new URL('../dist/', import.meta.url)));
@@ -156,6 +159,8 @@ export function createApp(
             voice: true,
             p2p: true,
             peerFile: true,
+            localFilm: true,
+            fileRelay: options.fileRelay !== false,
             iceServers: JSON.parse(
               process.env.ICE_SERVERS ?? '[{"urls":"stun:stun.cloudflare.com:3478"}]',
             ),
@@ -212,6 +217,7 @@ export function createApp(
     maxPayload: 65556,
     perMessageDeflate: false,
   });
+  const fileSockets = new WebSocketServer({ noServer: true, maxPayload: 300 * 1024 });
   const voiceSockets = new WebSocketServer({
     noServer: true,
     maxPayload: 4096,
@@ -220,19 +226,31 @@ export function createApp(
   server.on('upgrade', (req, socket, head) => {
     const ip = req.socket.remoteAddress ?? 'unknown';
     const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    const quotaKey = path === '/file-relay' ? `file:${ip}` : ip;
     if (
-      !['/ws', '/broadcast-relay', '/voice'].includes(path) ||
+      !['/ws', '/broadcast-relay', '/file-relay', '/voice'].includes(path) ||
+      (path === '/file-relay' && options.fileRelay === false) ||
       !originAllowed(req.headers.origin, req.headers.host) ||
-      (connections.get(ip) ?? 0) >= 32
+      (connections.get(quotaKey) ?? 0) >= (path === '/file-relay' ? 16 : 32)
     ) {
       socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
       return;
     }
     const handler =
-      path === '/voice' ? voiceSockets : path === '/broadcast-relay' ? mediaSockets : wss;
+      path === '/voice'
+        ? voiceSockets
+        : path === '/broadcast-relay'
+          ? mediaSockets
+          : path === '/file-relay'
+            ? fileSockets
+            : wss;
     handler.handleUpgrade(req, socket, head, (ws) => {
-      connections.set(ip, (connections.get(ip) ?? 0) + 1);
-      ws.once('close', () => connections.set(ip, Math.max(0, (connections.get(ip) ?? 1) - 1)));
+      connections.set(quotaKey, (connections.get(quotaKey) ?? 0) + 1);
+      ws.once('close', () => {
+        const count = connections.get(quotaKey) ?? 1;
+        if (count <= 1) connections.delete(quotaKey);
+        else connections.set(quotaKey, count - 1);
+      });
       handler.emit('connection', ws);
     });
   });
@@ -250,6 +268,14 @@ export function createApp(
       broadcastRelay.message(socket, binary ? new Uint8Array(raw as Buffer) : String(raw)),
     );
     socket.on('close', () => broadcastRelay.close(socket));
+    socket.on('error', () => {});
+  });
+  fileSockets.on('connection', (socket: WebSocket) => {
+    fileRelay.connect(socket);
+    socket.on('message', (raw, binary) =>
+      fileRelay.message(socket, binary ? new Uint8Array(raw as Buffer) : String(raw)),
+    );
+    socket.on('close', () => fileRelay.close(socket));
     socket.on('error', () => {});
   });
   wss.on('connection', (ws: WebSocket) => {
@@ -321,11 +347,13 @@ export function createApp(
                   ws,
                   msg.resume,
                   msg.capabilities?.includes('peer-file-v1'),
+                  msg.capabilities?.includes('local-film-v1'),
                 );
           room = result.room;
           seat = result.seat;
           seat.latencyEvents = msg.capabilities?.includes('latency-v1') === true;
           seat.peerFileSupported = msg.capabilities?.includes('peer-file-v1') === true;
+          seat.localFilmSupported = msg.capabilities?.includes('local-film-v1') === true;
           seat.cachePartsSupported = msg.capabilities?.includes('cache-parts-v1') === true;
           seat.cacheWindowSupported = msg.capabilities?.includes('cache-window-v1') === true;
           seat.playbackReadyEvents = msg.capabilities?.includes('playback-ready-v1') === true;
@@ -378,9 +406,11 @@ export function createApp(
     clearInterval(sweeper);
     for (const ws of wss.clients) ws.terminate();
     for (const ws of mediaSockets.clients) ws.terminate();
+    for (const ws of fileSockets.clients) ws.terminate();
     for (const ws of voiceSockets.clients) ws.terminate();
     await new Promise<void>((resolve) => voiceSockets.close(() => resolve()));
     await new Promise<void>((resolve) => mediaSockets.close(() => resolve()));
+    await new Promise<void>((resolve) => fileSockets.close(() => resolve()));
     await new Promise<void>((resolve) => wss.close(() => resolve()));
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await imageFiles.close();

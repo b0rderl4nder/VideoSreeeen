@@ -52,6 +52,7 @@ interface Stream {
   start: RelayStart;
   sequence: number;
   window?: WebMWindow;
+  fileEnded?: boolean;
 }
 
 /** Ephemeral live bytes only: no files, media persistence, or room-state writes. */
@@ -97,7 +98,10 @@ export class BroadcastRelay {
     )
       return null;
     if (!room.members.get(room.media.broadcast.host)?.online) return null;
-    return { publisher: room.media.broadcast.host === auth.member };
+    return {
+      publisher: room.media.broadcast.host === auth.member,
+      kind: room.media.broadcast.kind,
+    };
   }
   private viewers(auth: RelayHello) {
     return [...this.clients].filter(
@@ -151,6 +155,7 @@ export class BroadcastRelay {
     c.ack = -1;
     this.send(socket, stream.start);
     for (const bytes of snapshot) if (!this.media(socket, c, stream, bytes)) break;
+    if (stream.fileEnded) this.send(socket, { type: 'file-end', session: stream.start.session });
     return true;
   }
   message(socket: RelaySocket, raw: string | Uint8Array): RelayHello | undefined {
@@ -211,6 +216,18 @@ export class BroadcastRelay {
             v.waiting = false;
             this.send(viewer, start);
           }
+        } else if (data.type === 'file-end' && access.publisher && access.kind === 'file') {
+          const stream = this.streams.get(c.auth.code);
+          if (
+            !stream ||
+            stream.publisher !== socket ||
+            data.session !== stream.start.session ||
+            stream.fileEnded
+          )
+            return c.auth;
+          stream.fileEnded = true;
+          for (const [viewer, v] of this.viewers(c.auth))
+            if (!v.waiting) this.send(viewer, { type: 'file-end', session: stream.start.session });
         } else if (data.type === 'ack' && !access.publisher) {
           const stream = this.streams.get(c.auth.code);
           if (
@@ -238,7 +255,12 @@ export class BroadcastRelay {
           this.need(socket, c.auth);
           return;
         }
-        if (stream.publisher !== socket || packet.session !== stream.start.session) return; // Old asynchronous encoder output.
+        if (
+          stream.publisher !== socket ||
+          packet.session !== stream.start.session ||
+          stream.fileEnded
+        )
+          return; // Old asynchronous encoder output.
         if (packet.sequence !== stream.sequence) throw new Error('media sequence gap');
         c.tokens = Math.min(2 * 1024 * 1024, c.tokens + (this.now() - c.tick) * 1024);
         c.tick = this.now();

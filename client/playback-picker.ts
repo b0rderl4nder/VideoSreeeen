@@ -1,6 +1,7 @@
 import { icon } from './icons';
 
 export type PlaybackChoice = 'screen' | 'link' | 'file';
+export type LocalFilmChoice = 'match' | 'transfer' | 'live';
 
 export const playbackPickerMarkup = `
 <section id="playback-picker" class="source-card">
@@ -8,7 +9,7 @@ export const playbackPickerMarkup = `
   <div class="playback-tabs" role="tablist" aria-label="选择或更换视频的方式">
     <button id="choose-link" role="tab" aria-selected="true" aria-controls="link-choice" tabindex="0">${icon('link', 18)}<span>共同播放<small>各自加载，同步进度</small></span></button>
     <button id="choose-screen" role="tab" aria-selected="false" aria-controls="screen-choice" tabindex="-1">${icon('expand', 18)}<span>共享画面<small>一人播放，全员观看</small></span></button>
-    <button id="choose-file" role="tab" aria-selected="false" aria-controls="file-choice" tabindex="-1">${icon('film', 18)}<span>本地视频<small>实时提供或缓存后开播</small></span></button>
+    <button id="choose-file" role="tab" aria-selected="false" aria-controls="file-choice" tabindex="-1">${icon('film', 18)}<span>本地影片<small>各自选片、传文件或实时提供</small></span></button>
   </div>
   <section id="screen-choice" class="playback-choice" role="tabpanel" aria-labelledby="choose-screen" hidden>
     <p class="playback-copy">也可由一人提供原站画面；观众接收音视频，进度在提供者的原站操作。</p>
@@ -22,7 +23,17 @@ export const playbackPickerMarkup = `
     <div id="link-unavailable" class="link-unavailable" hidden><p id="link-error" role="alert"></p><button id="link-use-screen" class="button soft" type="button">改用共享画面</button></div>
     <details id="site-source-options" class="advanced" hidden><summary>原站与视频源</summary><div class="site-chips"><button data-site="bilibili">哔哩哔哩</button><button data-site="xifan">喜番</button><button data-site="mgn">蜜柑</button></div><button id="extract-button" class="text-button" hidden title="仅适用于房间成员均可直接访问的视频源">识别并共享原站视频源</button></details>
   </section>
-  <section id="file-choice" class="playback-choice" role="tabpanel" aria-labelledby="choose-file" hidden><p class="playback-copy">实时提供会边传边播；选择共同缓存时，大家完整接收后再一起开播。</p><div class="choice-actions"><button id="local-video-button" class="button soft" type="button">实时提供</button><button id="peer-movie-button" class="button accent" type="button">传文件 · 缓存后开播</button></div><input id="peer-movie-input" type="file" accept="video/mp4,.mp4" hidden><input id="local-video-input" type="file" accept="video/*,.mkv,.mp4,.webm,.mov" hidden><small class="file-format" title="实际格式支持取决于当前浏览器或客户端的解码器">推荐 H.264 / AAC 的 MP4 文件</small></section>
+  <section id="file-choice" class="playback-choice" role="tabpanel" aria-labelledby="choose-file" hidden>
+    <div class="playback-tabs local-film-tabs" role="group" aria-label="本地影片播放方式">
+      <button id="local-mode-match" aria-pressed="true" aria-controls="local-film-match" type="button"><span>各自选片<small>大家已有同一文件</small></span></button>
+      <button id="local-mode-transfer" aria-pressed="false" aria-controls="local-film-transfer" type="button"><span>传文件<small>收齐原片后开播</small></span></button>
+      <button id="local-mode-live" aria-pressed="false" aria-controls="local-film-live" type="button"><span>实时提供<small>边缓冲边看</small></span></button>
+    </div>
+    <div id="local-film-match" class="local-film-panel"><p class="playback-copy">每人选择同一份本机影片，房间同步播放、暂停和进度。</p><div class="choice-actions"><button id="local-sync-button" class="button accent" type="button">选择本机影片</button><button id="local-sync-replace" class="text-button" type="button" hidden>更换房间影片</button></div><p id="local-sync-status" class="dialog-note" role="status"></p></div>
+    <div id="local-film-transfer" class="local-film-panel" hidden><p class="playback-copy">提供者发送原文件，观众完整写入磁盘并校验后开播。需要成员直连。</p><div class="choice-actions"><button id="peer-movie-button" class="button accent" type="button">选择要发送的影片</button></div></div>
+    <div id="local-film-live" class="local-film-panel" hidden><p class="playback-copy">由一位成员提供正在播放的音视频，观众缓冲后观看。</p><div class="choice-actions"><button id="local-video-button" class="button accent" type="button">选择要实时提供的影片</button></div></div>
+    <input id="peer-movie-input" type="file" accept="video/mp4,.mp4" hidden><input id="local-sync-input" type="file" accept="video/mp4,.mp4" hidden><input id="local-video-input" type="file" accept="video/*,.mkv,.mp4,.webm,.mov" hidden>
+  </section>
   <div id="active-source" class="source-actions active-source" hidden><span id="provider" class="subtle"></span><span id="broadcast-status" class="subtle" role="status"></span><button id="next-episode" class="button soft small" type="button" title="读取原站剧集列表，让整个房间切换到下一集；B站支持同一视频的分P" hidden>下一集 →</button><button id="stop-broadcast" class="text-button" type="button" hidden>停止共享</button></div>
 </section>`;
 
@@ -31,7 +42,10 @@ export const playbackPickerMarkup = `
 export class PlaybackPicker {
   private selected: PlaybackChoice = 'link';
   private observedMedia = '';
+  localChoice: LocalFilmChoice = 'match';
   constructor(private changed?: (choice: PlaybackChoice) => void) {
+    for (const choice of ['match', 'transfer', 'live'] as const)
+      document.getElementById('local-mode-' + choice)!.onclick = () => this.selectLocal(choice);
     const choices: PlaybackChoice[] = ['link', 'screen', 'file'];
     for (const choice of choices) {
       const tab = document.getElementById('choose-' + choice)!;
@@ -53,6 +67,15 @@ export class PlaybackPicker {
         this.select(choices[next]!);
         document.getElementById('choose-' + this.selected)!.focus();
       };
+    }
+  }
+  selectLocal(choice: LocalFilmChoice) {
+    this.localChoice = choice;
+    for (const mode of ['match', 'transfer', 'live']) {
+      document
+        .getElementById('local-mode-' + mode)!
+        .setAttribute('aria-pressed', String(mode === choice));
+      document.getElementById('local-film-' + mode)!.hidden = mode !== choice;
     }
   }
   select(choice: PlaybackChoice) {

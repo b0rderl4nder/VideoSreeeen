@@ -12,7 +12,7 @@ type IterableDirectory = FileSystemDirectoryHandle & { values(): AsyncIterable<F
 const fixture = process.argv[2] ?? '.local/cache-window-fixture.mp4';
 const original = await readFile(fixture);
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
-const app = createApp();
+const app = createApp({ fileRelay: false });
 app.server.listen(0, '127.0.0.1');
 await once(app.server, 'listening');
 const origin =
