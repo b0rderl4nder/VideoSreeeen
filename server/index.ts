@@ -155,6 +155,7 @@ export function createApp(
             broadcastRelay: options.broadcastRelay !== false,
             voice: true,
             p2p: true,
+            peerFile: true,
             iceServers: JSON.parse(
               process.env.ICE_SERVERS ?? '[{"urls":"stun:stun.cloudflare.com:3478"}]',
             ),
@@ -314,10 +315,17 @@ export function createApp(
           const result =
             msg.type === 'create'
               ? rooms.create(msg.name, ws)
-              : rooms.join(msg.invite, msg.name, ws, msg.resume);
+              : rooms.join(
+                  msg.invite,
+                  msg.name,
+                  ws,
+                  msg.resume,
+                  msg.capabilities?.includes('peer-file-v1'),
+                );
           room = result.room;
           seat = result.seat;
           seat.latencyEvents = msg.capabilities?.includes('latency-v1') === true;
+          seat.peerFileSupported = msg.capabilities?.includes('peer-file-v1') === true;
           seat.cachePartsSupported = msg.capabilities?.includes('cache-parts-v1') === true;
           seat.cacheWindowSupported = msg.capabilities?.includes('cache-window-v1') === true;
           seat.playbackReadyEvents = msg.capabilities?.includes('playback-ready-v1') === true;

@@ -23,6 +23,16 @@ export const mediaSchema = z.object({
   title: z.string().trim().min(1).max(200),
   provider: z.enum(['bilibili', 'xifan', 'mgn', 'direct', 'other', 'local']),
   source: sourceSchema.optional(),
+  peerFile: z
+    .object({
+      size: z
+        .number()
+        .int()
+        .positive()
+        .max(4 * 1024 ** 3),
+      fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+    })
+    .optional(),
   broadcast: z
     .object({ host: z.string().uuid(), kind: z.enum(['site', 'file', 'screen']) })
     .optional(),
@@ -68,6 +78,7 @@ export interface Member {
   cache: CacheStatus;
   ended: boolean;
   cachePartsSupported?: boolean;
+  peerFileSupported?: boolean;
   cacheWindowSupported?: boolean;
   playbackReady?: boolean;
 }
@@ -91,6 +102,7 @@ export interface Snapshot {
   mode: 'stream' | 'cache';
   epoch: number;
   cacheReady: boolean;
+  peerFileStarted?: boolean;
   cacheParts?: 1 | 2 | 3;
   cacheSliding?: boolean;
   cacheWindow?: { start: number; end: number };
@@ -109,15 +121,20 @@ export interface Snapshot {
   kickCooldownMs?: number;
 }
 const id = z.string().min(1).max(100);
+const capability = z.enum([
+  'latency-v1',
+  'cache-parts-v1',
+  'cache-window-v1',
+  'playback-ready-v1',
+  'peer-file-v1',
+]);
+const capabilities = z.array(capability).max(capability.options.length).optional();
 export const clientMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('create'),
     name: z.string().trim().min(1).max(30),
     protocol: z.literal(PROTOCOL),
-    capabilities: z
-      .array(z.enum(['latency-v1', 'cache-parts-v1', 'cache-window-v1', 'playback-ready-v1']))
-      .max(4)
-      .optional(),
+    capabilities,
   }),
   z.object({
     type: z.literal('join'),
@@ -125,10 +142,7 @@ export const clientMessageSchema = z.discriminatedUnion('type', [
     invite: z.string().max(200),
     resume: z.string().max(100).optional(),
     protocol: z.literal(PROTOCOL),
-    capabilities: z
-      .array(z.enum(['latency-v1', 'cache-parts-v1', 'cache-window-v1', 'playback-ready-v1']))
-      .max(4)
-      .optional(),
+    capabilities,
   }),
   z.object({ type: z.literal('leave') }),
   z.object({

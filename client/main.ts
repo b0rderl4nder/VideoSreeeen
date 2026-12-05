@@ -19,7 +19,8 @@ import { PROTOCOL, parseInvite, serverOrigin, invitationServer } from '../shared
 import { describeUrl } from '../shared/sites';
 import { nextEpisode } from '../shared/episodes';
 import { positionAt, reconcile } from '../shared/sync';
-import { DeviceCache } from './cache';
+import { DeviceCache, peerMovieFingerprint } from './cache';
+import { MAX_CACHE } from '../shared/cache-plan';
 import { BrowserDiskCache } from './disk-cache';
 import { RoomPeers } from './peers';
 import { setupUpdates } from './updates';
@@ -73,7 +74,7 @@ ${playbackPickerMarkup}
 <footer class="app-foot"><span>VideoSreeeen <b>0.4.6</b></span><span>GPL-3.0 · 开源</span><button id="leave-button" class="text-button" hidden>${icon('exit', 14)} 离开放映室</button></footer>
 <dialog id="room-dialog" aria-labelledby="room-dialog-title"><form id="room-form"><div class="dialog-heading"><div><div class="eyebrow">ROOM</div><h2 id="room-dialog-title">创建或加入房间</h2></div><button id="dialog-close" type="button" class="icon-button" aria-label="关闭">${icon('close')}</button></div><div class="room-tabs" role="group" aria-label="创建或加入"><button id="create-tab" type="button" aria-pressed="true">创建房间</button><button id="join-tab" type="button" aria-pressed="false">我有邀请</button></div><label>你的昵称<input id="name-input" maxlength="30" autocomplete="nickname" placeholder="输入昵称" required></label><div id="invite-field" hidden><label>朋友的邀请链接或完整邀请码<input id="invite-input" autocomplete="off" spellcheck="false" placeholder="粘贴朋友发来的邀请"></label><p id="invite-server-hint" class="dialog-note">推荐使用完整链接，可自动找到朋友的房间。</p></div><p id="create-note" hidden></p><div class="dialog-buttons"><button id="create-button" type="submit" class="button accent">创建房间并生成邀请</button><button id="join-button" type="submit" class="button accent" hidden>加入朋友的房间</button></div><p id="dialog-error" class="form-error" role="alert"></p></form></dialog>
 <dialog id="invite-dialog" aria-labelledby="invite-title"><div class="dialog-heading"><div><div class="eyebrow">INVITE</div><h2 id="invite-title">邀请成员</h2></div><button data-close="invite-dialog" class="icon-button" aria-label="关闭">${icon('close')}</button></div><p class="dialog-copy">朋友打开链接，填个昵称就能加入。苹果设备直接用浏览器。</p><label>邀请链接<input id="invite-link" readonly aria-label="邀请链接"></label><div class="dialog-buttons"><button id="copy-link" class="button accent">${icon('copy', 16)} 复制邀请链接</button><button id="share-invite" class="button outline" hidden>系统分享</button></div><details class="advanced"><summary>使用邀请码加入</summary><label>完整邀请码<input id="invite-code" readonly></label><button id="copy-code" class="text-button">复制邀请码</button><p class="dialog-note">邀请码只适用于相同服务器；跨服务器请发送完整邀请链接。不要只发送六位房间号。</p></details><p id="invite-feedback" class="form-error" role="status"></p><button data-close="invite-dialog" class="button soft dialog-wide">继续选片</button></dialog>
-<dialog id="settings-dialog" aria-labelledby="settings-title"><form id="settings-form"><div class="dialog-heading"><div><div class="eyebrow">SETTINGS</div><h2 id="settings-title">设置与帮助</h2></div><button type="button" data-close="settings-dialog" class="icon-button" aria-label="关闭">${icon('close')}</button></div><details class="advanced"><summary>版本与更新</summary><p class="dialog-note">Windows / Android 0.4.6</p><div class="dialog-buttons"><button id="update-action" type="button" class="button soft">检查更新</button><a class="button soft" href="https://github.com/BorderArea01/VideoSreeeen/releases/latest/download/VideoSreeeen-Setup.exe" target="_blank" rel="noopener noreferrer">Windows 安装版</a><a class="button soft" href="https://github.com/BorderArea01/VideoSreeeen/releases/latest/download/VideoSreeeen-Android.apk" target="_blank" rel="noopener noreferrer">Android APK</a></div><p id="update-status" class="dialog-note" role="status"></p></details><details id="connection-details" class="advanced"><summary>高级 · 房间服务器</summary><p class="dialog-note">仅自建或局域网用户需要修改。保存后用于下一次建房或邀请码加入，不会切换当前房间。</p><label>服务器地址<input id="server-input" type="url" placeholder="https://你的服务器" required></label><div class="dialog-buttons"><button type="submit" class="button accent">保存设置</button><button id="reset-server" type="button" class="button outline">恢复默认</button></div><p id="settings-error" class="form-error" role="alert"></p><p id="settings-status" class="dialog-note" role="status"></p></details><details id="watch-help" class="advanced"><summary>第一次使用 · 怎么一起看？</summary><ol class="help-steps"><li>创建房间，把邀请链接发给朋友；朋友打开后填写昵称即可加入。</li><li>优先选择共同播放：粘贴视频直链或已适配的原站页面，各自加载视频、同步暂停与进度；B 站由电脑浏览器的视频源助手取源，复用浏览器登录，观众无需安装。</li><li>也可选择共享画面或本地视频，由一人提供音视频。电脑浏览器选择正在播放的标签页并勾选音频；仅打开原站不会开始共享。</li><li>默认边播边看。仅在大家都卡时，可手动开启共同缓存，完整下载后播放。</li></ol></details><details class="advanced"><summary>浏览器与客户端有什么区别？</summary><p class="dialog-note">浏览器可建房、聊天、看直链、共享本地文件和接收画面；支持屏幕共享的电脑浏览器还可提供视频标签页。网页不能自动读取第三方网站的播放器。浏览器完整缓存目前限总计 128 MiB；长视频缓存请用客户端。Windows / Android 可在应用内打开原站，苹果设备使用浏览器。</p></details><div class="help-links"><button id="project-link" type="button" class="text-button">开源项目与构建说明 ↗</button><button id="feedback-link" type="button" class="text-button">反馈问题 ↗</button></div><p class="dialog-note">GPL-3.0 · 无需注册。昵称会保存在本机；房间服务会处理昵称、聊天和同步信息。公共服务可能受免费额度或网络影响，也可以自行部署。</p><button data-close="settings-dialog" type="button" class="button soft dialog-wide">返回观影</button></form></dialog><div id="toast" class="toast" role="status" hidden></div>`;
+<dialog id="settings-dialog" aria-labelledby="settings-title"><form id="settings-form"><div class="dialog-heading"><div><div class="eyebrow">SETTINGS</div><h2 id="settings-title">设置与帮助</h2></div><button type="button" data-close="settings-dialog" class="icon-button" aria-label="关闭">${icon('close')}</button></div><details class="advanced"><summary>版本与更新</summary><p class="dialog-note">Windows / Android 0.4.6</p><div class="dialog-buttons"><button id="update-action" type="button" class="button soft">检查更新</button><a class="button soft" href="https://github.com/BorderArea01/VideoSreeeen/releases/latest/download/VideoSreeeen-Setup.exe" target="_blank" rel="noopener noreferrer">Windows 安装版</a><a class="button soft" href="https://github.com/BorderArea01/VideoSreeeen/releases/latest/download/VideoSreeeen-Android.apk" target="_blank" rel="noopener noreferrer">Android APK</a></div><p id="update-status" class="dialog-note" role="status"></p></details><details id="connection-details" class="advanced"><summary>高级 · 房间服务器</summary><p class="dialog-note">仅自建或局域网用户需要修改。保存后用于下一次建房或邀请码加入，不会切换当前房间。</p><label>服务器地址<input id="server-input" type="url" placeholder="https://你的服务器" required></label><div class="dialog-buttons"><button type="submit" class="button accent">保存设置</button><button id="reset-server" type="button" class="button outline">恢复默认</button></div><p id="settings-error" class="form-error" role="alert"></p><p id="settings-status" class="dialog-note" role="status"></p></details><details id="watch-help" class="advanced"><summary>第一次使用 · 怎么一起看？</summary><ol class="help-steps"><li>创建房间，把邀请链接发给朋友；朋友打开后填写昵称即可加入。</li><li>优先选择共同播放：粘贴视频直链或已适配的原站页面，各自加载视频、同步暂停与进度；B 站由电脑浏览器的视频源助手取源，复用浏览器登录，观众无需安装。</li><li>也可选择共享画面或本地视频，由一人提供音视频。电脑浏览器选择正在播放的标签页并勾选音频；仅打开原站不会开始共享。</li><li>默认边播边看。仅在大家都卡时，可手动开启共同缓存，完整下载后播放。</li></ol></details><details class="advanced"><summary>浏览器与客户端有什么区别？</summary><p class="dialog-note">浏览器可建房、聊天、看直链、共享本地文件和接收画面；支持屏幕共享的电脑浏览器还可提供视频标签页。网页不能自动读取第三方网站的播放器。成员直连需要 WebRTC 和浏览器磁盘缓存，优先使用 4 GiB 以内的 MP4；实际容量取决于设备可用空间。Windows / Android 可在应用内打开原站，苹果设备使用浏览器。</p></details><div class="help-links"><button id="project-link" type="button" class="text-button">开源项目与构建说明 ↗</button><button id="feedback-link" type="button" class="text-button">反馈问题 ↗</button></div><p class="dialog-note">GPL-3.0 · 无需注册。昵称会保存在本机；房间服务会处理昵称、聊天和同步信息。公共服务可能受免费额度或网络影响，也可以自行部署。</p><button data-close="settings-dialog" type="button" class="button soft dialog-wide">返回观影</button></form></dialog><div id="toast" class="toast" role="status" hidden></div>`;
 
 $('platform').textContent = platform;
 new ChatSidebar($('sidebar'), () => {
@@ -387,6 +388,9 @@ let nativeCapture = false,
   captureEnding: Promise<unknown> = Promise.resolve();
 let broadcastMessage = '';
 let broadcastRelayEnabled = false;
+let peerMoviesEnabled = false;
+let selectedPeerMovie: { url: string; roomCode: string; file: File } | undefined;
+let preparingPeerMovie = false;
 let relayPlaybackUrl = '';
 let clearing: Promise<void> = Promise.resolve();
 let clearingBusy = false,
@@ -658,6 +662,7 @@ async function connect(kind: 'create' | 'join', reconnect = false) {
   latencies.clear();
   connectionView(reconnect ? '正在重新连接' : '正在连接');
   mediaRelay = true;
+  peerMoviesEnabled = false;
   peers.setIceServers([], false);
   broadcastRelayEnabled = false;
   let roomRouting = false;
@@ -669,6 +674,11 @@ async function connect(kind: 'create' | 'join', reconnect = false) {
       mediaRelay = config.mediaRelay !== false;
       roomRouting = config.roomRouting === true;
       broadcastRelayEnabled = config.broadcastRelay === true;
+      peerMoviesEnabled =
+        config.peerFile === true &&
+        config.p2p === true &&
+        typeof RTCPeerConnection !== 'undefined' &&
+        (isNative || BrowserDiskCache.supported());
       peers.setIceServers(
         Array.isArray(config.iceServers) ? config.iceServers : [],
         config.p2p === true,
@@ -709,6 +719,7 @@ async function connect(kind: 'create' | 'join', reconnect = false) {
                 capabilities: [
                   'latency-v1',
                   'playback-ready-v1',
+                  ...(peerMoviesEnabled ? ['peer-file-v1' as const] : []),
                   ...(cachePartsSupported
                     ? ['cache-parts-v1' as const, 'cache-window-v1' as const]
                     : []),
@@ -721,6 +732,7 @@ async function connect(kind: 'create' | 'join', reconnect = false) {
                 capabilities: [
                   'latency-v1',
                   'playback-ready-v1',
+                  ...(peerMoviesEnabled ? ['peer-file-v1' as const] : []),
                   ...(cachePartsSupported
                     ? ['cache-parts-v1' as const, 'cache-window-v1' as const]
                     : []),
@@ -762,6 +774,8 @@ async function connect(kind: 'create' | 'join', reconnect = false) {
           $('leave-button').click();
           toast(message.message);
         } else if (message.type === 'error') {
+          if (selectedPeerMovie && room?.media?.url !== selectedPeerMovie.url)
+            selectedPeerMovie = undefined;
           nextAutoplay = null;
           pendingControl = false;
           stoppingBroadcast = false;
@@ -937,6 +951,12 @@ function adopt(snapshot: Snapshot) {
     lastRevision = -1;
     siteActions.reset();
   }
+  if (
+    selectedPeerMovie &&
+    (snapshot.code !== selectedPeerMovie.roomCode ||
+      (changed && snapshot.media?.url !== selectedPeerMovie.url))
+  )
+    selectedPeerMovie = undefined;
   room = snapshot;
   voice.configure(room, memberId, resume, activeServer);
   if (
@@ -973,6 +993,7 @@ function adopt(snapshot: Snapshot) {
       !isNative &&
       snapshot.media &&
       !snapshot.media.source &&
+      !snapshot.media.peerFile &&
       !snapshot.media.broadcast &&
       snapshot.media.sharedBy === memberId
     )
@@ -987,6 +1008,8 @@ function adopt(snapshot: Snapshot) {
     void loadStream(snapshot.media);
   if (!previous || changed || previous.playback.revision !== snapshot.playback.revision)
     applyPlayback(true);
+  if (changed && snapshot.media?.peerFile && selectedPeerMovie?.url === snapshot.media.url)
+    startCache();
   presentDanmaku(snapshot);
   startNextWhenReady();
 }
@@ -1216,7 +1239,12 @@ function render() {
   if (provideDialogMediaId && provideDialogMediaId !== room?.media?.id) closeProvider();
   const joined = !!room;
   const preview = hasPendingPreview();
-  const sourceNeeded = !isNative && !!room?.media && !room.media.source && !room.media.broadcast;
+  const sourceNeeded =
+    !isNative &&
+    !!room?.media &&
+    !room.media.source &&
+    !room.media.broadcast &&
+    !room.media.peerFile;
   $<HTMLButtonElement>('page-fullscreen').disabled = !room?.media && !preview;
   if (!room?.media && !preview) pageFullscreen.exit();
   const blocked = !preview && (sourceNeeded || sourceFailed || !!localRetry);
@@ -1233,7 +1261,7 @@ function render() {
   const canShareTab = !isNative && !!navigator.mediaDevices?.getDisplayMedia;
   const media = room?.media;
   const actualChoice =
-    media?.broadcast?.kind === 'file'
+    media?.peerFile || media?.broadcast?.kind === 'file'
       ? 'file'
       : media?.broadcast
         ? 'screen'
@@ -1247,17 +1275,19 @@ function render() {
   if (requestedScreenPage === media?.url) requestedScreenPage = '';
   $('current-playback').textContent = !media
     ? '尚未选择视频'
-    : media.broadcast?.kind === 'file'
-      ? '当前：本地视频'
-      : media.broadcast
-        ? '当前：共享画面'
-        : sourceNeeded
-          ? '共同播放 · 此端暂不支持原站'
-          : sourceFailed
-            ? '共同播放 · 视频未就绪'
-            : room?.mode === 'cache'
-              ? '当前：共同播放 · 共同缓存'
-              : '当前：共同播放';
+    : media.peerFile
+      ? '当前：本地视频 · 完整缓存'
+      : media.broadcast?.kind === 'file'
+        ? '当前：本地视频'
+        : media.broadcast
+          ? '当前：共享画面'
+          : sourceNeeded
+            ? '共同播放 · 此端暂不支持原站'
+            : sourceFailed
+              ? '共同播放 · 视频未就绪'
+              : room?.mode === 'cache'
+                ? '当前：共同播放 · 共同缓存'
+                : '当前：共同播放';
   $('active-source').hidden = !media;
   const nextButton = $<HTMLButtonElement>('next-episode');
   nextButton.hidden =
@@ -1278,7 +1308,7 @@ function render() {
     !!room?.media?.source &&
     !room.media.broadcast &&
     (isNative || room.media.source.kind !== 'hls');
-  $('cache-options').hidden = false;
+  $('cache-options').hidden = !!media?.peerFile;
   $<HTMLButtonElement>('mode-toggle').disabled =
     !joined || (!cacheAvailable && room?.mode !== 'cache');
   $('browser-hint').hidden = !blocked || room?.mode === 'cache';
@@ -1310,7 +1340,9 @@ function render() {
   $('retry-video').textContent = localRetry ? '正在重试…' : '重试本机视频';
   $('copy-playback-diagnostics').hidden = !localFailure;
 
-  $<HTMLButtonElement>('play-button').disabled = !room?.media || blocked || preview;
+  const waitingForLocalMovie = !!media?.peerFile && loadedKind !== 'cache';
+  $<HTMLButtonElement>('play-button').disabled =
+    !room?.media || blocked || preview || waitingForLocalMovie;
   for (const id of ['play-button', 'position', 'seek', 'duration', 'rate'])
     $(id).hidden = liveScreen || !media || blocked;
   $('broadcast-site').hidden = !window.desktop || !siteOpen || !!room?.media?.broadcast;
@@ -1355,6 +1387,8 @@ function render() {
         (room.media.broadcast.host === memberId ? '正在提供实时画面' : '正在连接视频提供者')
       : '';
   renderLiveStatus();
+  $<HTMLButtonElement>('peer-movie-button').disabled =
+    !joined || !peerMoviesEnabled || preparingPeerMovie || pendingControl;
   $<HTMLButtonElement>('local-video-button').disabled =
     !joined || broadcastBusy || !!pendingBroadcastUrl;
   $<HTMLButtonElement>('broadcast-site').disabled =
@@ -1507,13 +1541,21 @@ function render() {
                 ? '下载已暂停 · 缓存已保留'
                 : '本机缓存未完成'
             : '等待完整缓存';
-  $('cache-stream').hidden = mine?.state !== 'error' || !!room?.finished;
+  $('cache-stream').hidden = media?.peerFile
+    ? media.sharedBy !== memberId || !!room?.peerFileStarted || !!room?.finished
+    : mine?.state !== 'error' || !!room?.finished;
+  $('cache-stream').textContent = media?.peerFile ? '取消传文件' : '返回边播边看';
+  $('cache-stream').title = media?.peerFile
+    ? '结束此次传输并清理应用缓存'
+    : '关闭全房间共同缓存，继续各自加载视频';
   $('cache-description').textContent =
     mine?.state === 'error'
       ? (mine.error ?? '缓存失败')
       : mine?.state === 'ready'
         ? '等待其他朋友准备好，再开始播放。'
-        : '优先从房间成员互传，连接失败时回退下载。看完自动清理。';
+        : room?.media?.peerFile
+          ? `影片 ${(room.media.peerFile.size / 1024 ** 2).toFixed(1)} MiB · ${room.members.length} 位成员。直连接收并完整校验后开播，看完清理本机缓存。`
+          : '优先从房间成员互传，连接失败时回退下载。看完自动清理。';
   if (mine?.peerBytes !== undefined)
     $('cache-description').textContent +=
       ` 已从成员接收 ${(mine.peerBytes / 1024 ** 2).toFixed(1)} MiB，源站 ${((mine.sourceBytes ?? 0) / 1024 ** 2).toFixed(1)} MiB。`;
@@ -1524,12 +1566,15 @@ function render() {
   const continuing = cache.retryPending && !!cacheContext;
   $<HTMLButtonElement>('cache-button').disabled =
     !connected ||
+    (!!room?.media?.peerFile && (!peerMoviesEnabled || !!room.finished)) ||
     clearingBusy ||
     (!continuing &&
       !cachePlaybackFailed &&
       (cacheStartBusy || mine?.state === 'downloading' || mine?.state === 'ready'));
   $('cache-button').textContent = room?.finished
-    ? '重新准备这一部'
+    ? room.media?.peerFile
+      ? '请重新选择影片'
+      : '重新准备这一部'
     : continuing
       ? '继续本机缓存'
       : cachePlaybackFailed
@@ -1585,19 +1630,21 @@ function renderNetworkStatus() {
     ? '离线 · 暂停控制'
     : hasPendingPreview()
       ? '本机预览 · 等待房间确认'
-      : room.mode === 'cache' && !room.cacheReady
-        ? '等待完整缓存'
-        : sourceFailed
-          ? '视频未就绪'
-          : room.media?.broadcast
-            ? $('live-status').textContent || '共享已开始'
-            : !isNative && room.media && !room.media.source
-              ? '视频尚未开始提供'
-              : local && !room.playback.paused && video.readyState < 3
-                ? '本机缓冲中 · 其他成员继续播放'
-                : lag > 1.2
-                  ? `本机落后 ${lag.toFixed(1)} 秒 · 缓冲后追上`
-                  : `房间延迟 · ${latencies.read(memberId, performance.now()).label}`;
+      : room.media?.peerFile && room.peerFileStarted && loadedKind !== 'cache' && !room.finished
+        ? '等待本机缓存'
+        : room.mode === 'cache' && !room.cacheReady
+          ? '等待完整缓存'
+          : sourceFailed
+            ? '视频未就绪'
+            : room.media?.broadcast
+              ? $('live-status').textContent || '共享已开始'
+              : !isNative && room.media && !room.media.source && !room.media.peerFile
+                ? '视频尚未开始提供'
+                : local && !room.playback.paused && video.readyState < 3
+                  ? '本机缓冲中 · 其他成员继续播放'
+                  : lag > 1.2
+                    ? `本机落后 ${lag.toFixed(1)} 秒 · 缓冲后追上`
+                    : `房间延迟 · ${latencies.read(memberId, performance.now()).label}`;
   $('sync-status').title = latencies.read(memberId, performance.now()).title;
 }
 function renderChat() {
@@ -2243,6 +2290,71 @@ function shareBroadcast(
     );
   operation({ type: 'media', media });
 }
+$('peer-movie-button').onclick = () => $('peer-movie-input').click();
+$<HTMLInputElement>('peer-movie-input').onchange = async () => {
+  const input = $<HTMLInputElement>('peer-movie-input');
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file || !room || !connected || !peerMoviesEnabled || preparingPeerMovie) return;
+  if (!file.size || file.size > MAX_CACHE) {
+    toast('影片大小须在 4 GiB 以内');
+    return;
+  }
+  if (!/\.mp4$/i.test(file.name)) {
+    toast('请选择 H.264 / AAC MP4 影片');
+    return;
+  }
+  if (room.members.some((m) => !m.peerFileSupported)) {
+    toast('请让所有成员刷新到支持文件互传的版本');
+    return;
+  }
+  const code = room.code,
+    revision = room.revision;
+  preparingPeerMovie = true;
+  $('peer-movie-button').textContent = '正在校验本机影片…';
+  render();
+  try {
+    const probe = document.createElement('video');
+    const objectUrl = URL.createObjectURL(file);
+    let duration: number;
+    try {
+      probe.muted = true;
+      probe.preload = 'auto';
+      probe.src = objectUrl;
+      await waitForPlayable(probe, AbortSignal.timeout(15000));
+      duration = probe.duration;
+      if (!probe.videoWidth || !Number.isFinite(duration) || duration <= 0)
+        throw new Error('无法读取影片，请选择设备支持的 MP4 视频');
+    } finally {
+      probe.removeAttribute('src');
+      probe.load();
+      URL.revokeObjectURL(objectUrl);
+    }
+    const fingerprint = await peerMovieFingerprint(file);
+    if (!connected || room?.code !== code || room.revision !== revision) {
+      toast('房间状态已变化，请重新选择影片');
+      return;
+    }
+    const url = `https://videosreeeen.local/file/${crypto.randomUUID()}`;
+    selectedPeerMovie = { url, roomCode: code, file };
+    operation({
+      type: 'media',
+      media: {
+        url,
+        title: file.name.trim().slice(0, 200) || '本地电影',
+        duration,
+        provider: 'local',
+        peerFile: { size: file.size, fingerprint },
+      },
+    });
+  } catch (cause) {
+    error(cause);
+  } finally {
+    preparingPeerMovie = false;
+    $('peer-movie-button').textContent = '传文件 · 缓存后开播';
+    render();
+  }
+};
 $('local-video-button').onclick = () => $('local-video-input').click();
 $<HTMLInputElement>('local-video-input').onchange = () => {
   const input = $<HTMLInputElement>('local-video-input');
@@ -2477,6 +2589,8 @@ function cacheProgress(event: NativeCache, force = false) {
     entry: event.entry ?? lastCacheProgress?.entry,
     audio: event.audio ?? lastCacheProgress?.audio,
   };
+  if (event.state === 'ready' && selectedPeerMovie?.url === room.media.url)
+    selectedPeerMovie = undefined;
   if (!connected) return; // Keep downloading locally; authentication must precede publishing.
   if (event.state !== 'error') cacheNote = event.error ?? '';
   const now = performance.now();
@@ -3077,8 +3191,10 @@ $('mode-toggle').onclick = () =>
     cacheParts: Number($<HTMLSelectElement>('cache-parts').value) as 1 | 2 | 3,
     sliding: Number($<HTMLSelectElement>('cache-parts').value) > 1,
   });
-$('cache-stream').onclick = () => operation({ type: 'mode', mode: 'stream' });
-$('cache-button').onclick = () => {
+$('cache-stream').onclick = () =>
+  operation(room?.media?.peerFile ? { type: 'unshare' } : { type: 'mode', mode: 'stream' });
+$('cache-button').onclick = startCache;
+function startCache() {
   if (
     cacheContext &&
     room?.media?.id === cacheContext.mediaId &&
@@ -3100,6 +3216,7 @@ $('cache-button').onclick = () => {
     }
   }
   if (room?.finished) {
+    if (room.media?.peerFile) return;
     operation({
       type: 'mode',
       mode: 'cache',
@@ -3119,14 +3236,24 @@ $('cache-button').onclick = () => {
     send({ type: 'cache', mediaId, epoch, state: 'downloading', progress: 0, bytes: 0 });
     render();
     try {
-      if (!isNative && canChooseCacheDirectory() && !cacheDirectory()) {
+      if (!isNative && canChooseCacheDirectory() && !cacheDirectory() && !room.media.peerFile) {
         await chooseCacheDirectory();
         renderCacheLocation();
       } else if (!isNative) await authorizeCacheDirectory();
       await clearing;
-      if (room?.media?.id !== mediaId || room.epoch !== epoch || !room.media.source) return;
+      if (
+        room?.media?.id !== mediaId ||
+        room.epoch !== epoch ||
+        (!room.media.source && !room.media.peerFile)
+      )
+        return;
       if (loadedKind === 'cache') await stopCachedPlayback();
-      if (room?.media?.id !== mediaId || room.epoch !== epoch || !room.media.source) return;
+      if (
+        room?.media?.id !== mediaId ||
+        room.epoch !== epoch ||
+        (!room.media.source && !room.media.peerFile)
+      )
+        return;
       peers.configure(room, memberId);
       cacheContext = { jobId, mediaId, epoch, code: room.code, server: activeServer };
       lastCacheProgress = null;
@@ -3138,6 +3265,10 @@ $('cache-button').onclick = () => {
         room.media.source,
         room.cacheParts ?? 1,
         room.cacheSliding === true,
+        room.media.peerFile && {
+          ...room.media.peerFile,
+          file: selectedPeerMovie?.url === room.media.url ? selectedPeerMovie?.file : undefined,
+        },
       );
     } catch (e) {
       if (room?.media?.id === mediaId && room.epoch === epoch) {
@@ -3161,7 +3292,7 @@ $('cache-button').onclick = () => {
       render();
     }
   })();
-};
+}
 const ended = () => {
   if (room?.media && video.duration && video.currentTime >= video.duration - 2)
     send({
@@ -3255,6 +3386,7 @@ function playbackError(event: Event) {
 video.addEventListener('error', playbackError);
 audio.addEventListener('error', playbackError);
 $('leave-button').onclick = () => {
+  selectedPeerMovie = undefined;
   connectionGeneration++;
   restoring = null;
   tabSessions.clear();

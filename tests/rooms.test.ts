@@ -58,6 +58,61 @@ function fixture() {
   };
 }
 
+test('member file requires matching full caches, then survives provider disconnect and cleans up on end', () => {
+  const { rooms, room, first, second, a, advance } = fixture();
+  first.peerFileSupported = second.peerFileSupported = true;
+  const fingerprint = 'a'.repeat(64);
+  rooms.act(room, first, {
+    type: 'media',
+    op: 'share-file',
+    base: room.revision,
+    media: {
+      url: 'https://videosreeeen.local/file/00000000-0000-4000-8000-000000000001',
+      title: 'Movie',
+      provider: 'local',
+      duration: 120,
+      peerFile: { size: 300, fingerprint },
+    },
+  });
+  const scope = { mediaId: room.media!.id, epoch: room.epoch };
+  const ready = {
+    ...scope,
+    type: 'cache' as const,
+    state: 'ready' as const,
+    progress: 1,
+    bytes: 300,
+    fingerprint,
+  };
+  const play = () => ({
+    type: 'control' as const,
+    action: 'play' as const,
+    base: room.revision,
+    op: 'play-movie',
+  });
+  const ended = { ...scope, type: 'ended' as const, position: 120, duration: 120 };
+  rooms.act(room, first, ready);
+  assert.throws(() => rooms.act(room, second, { ...ready, bytes: 299 }), /不一致/);
+  assert.throws(() => rooms.act(room, second, { ...ready, fingerprint: 'b'.repeat(64) }), /不一致/);
+  assert.throws(() => rooms.act(room, first, play()), /等待/);
+  rooms.act(room, second, ready);
+  rooms.act(room, second, ended);
+  assert.equal(second.ended, false);
+  rooms.act(room, first, play());
+  rooms.disconnect(room, first, a);
+  assert.throws(() => rooms.join(`${room.code}:${room.token}`, 'Legacy', socket()), /最新版/);
+  const late = rooms.join(`${room.code}:${room.token}`, 'Late', socket(), undefined, true).seat;
+  assert.equal(room.playback.paused, false);
+  assert.equal(rooms.cacheReady(room), true);
+  assert.throws(() => rooms.act(room, late, { ...play(), action: 'pause' }), /本机/);
+  advance(120000);
+  rooms.act(room, second, ended);
+  assert.equal(room.cleaned, true);
+  assert.equal(second.cache.state, 'idle');
+  assert.equal(rooms.cacheReady(room), false);
+  rooms.act(room, second, { type: 'media', media: direct, base: room.revision, op: 'next-video' });
+  assert.equal(room.mode, 'stream');
+});
+
 test('原站提供者由服务端记录，标签页共享立即播放，文件仍等待播放操作', () => {
   const f = fixture();
   const page = { url: 'https://example.com/watch', title: '视频页面', provider: 'other' as const };

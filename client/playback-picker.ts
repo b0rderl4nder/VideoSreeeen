@@ -8,7 +8,7 @@ export const playbackPickerMarkup = `
   <div class="playback-tabs" role="tablist" aria-label="选择或更换视频的方式">
     <button id="choose-link" role="tab" aria-selected="true" aria-controls="link-choice" tabindex="0">${icon('link', 18)}<span>共同播放<small>各自加载，同步进度</small></span></button>
     <button id="choose-screen" role="tab" aria-selected="false" aria-controls="screen-choice" tabindex="-1">${icon('expand', 18)}<span>共享画面<small>一人播放，全员观看</small></span></button>
-    <button id="choose-file" role="tab" aria-selected="false" aria-controls="file-choice" tabindex="-1">${icon('film', 18)}<span>本地视频<small>选择文件，实时提供</small></span></button>
+    <button id="choose-file" role="tab" aria-selected="false" aria-controls="file-choice" tabindex="-1">${icon('film', 18)}<span>本地视频<small>实时提供或缓存后开播</small></span></button>
   </div>
   <section id="screen-choice" class="playback-choice" role="tabpanel" aria-labelledby="choose-screen" hidden>
     <p class="playback-copy">也可由一人提供原站画面；观众接收音视频，进度在提供者的原站操作。</p>
@@ -22,7 +22,7 @@ export const playbackPickerMarkup = `
     <div id="link-unavailable" class="link-unavailable" hidden><p id="link-error" role="alert"></p><button id="link-use-screen" class="button soft" type="button">改用共享画面</button></div>
     <details id="site-source-options" class="advanced" hidden><summary>原站与视频源</summary><div class="site-chips"><button data-site="bilibili">哔哩哔哩</button><button data-site="xifan">喜番</button><button data-site="mgn">蜜柑</button></div><button id="extract-button" class="text-button" hidden title="仅适用于房间成员均可直接访问的视频源">识别并共享原站视频源</button></details>
   </section>
-  <section id="file-choice" class="playback-choice" role="tabpanel" aria-labelledby="choose-file" hidden><p class="playback-copy">选择本机视频，实时传给房间；提供者保持在线。无需整部上传，支持同步暂停和进度。</p><button id="local-video-button" class="button accent" type="button">选择视频文件</button><input id="local-video-input" type="file" accept="video/*,.mkv,.mp4,.webm,.mov" hidden><small class="file-format" title="实际格式支持取决于当前浏览器或客户端的解码器">推荐 H.264 / AAC 的 MP4 文件</small></section>
+  <section id="file-choice" class="playback-choice" role="tabpanel" aria-labelledby="choose-file" hidden><p class="playback-copy">实时提供会边传边播；选择共同缓存时，大家完整接收后再一起开播。</p><div class="choice-actions"><button id="local-video-button" class="button soft" type="button">实时提供</button><button id="peer-movie-button" class="button accent" type="button">传文件 · 缓存后开播</button></div><input id="peer-movie-input" type="file" accept="video/mp4,.mp4" hidden><input id="local-video-input" type="file" accept="video/*,.mkv,.mp4,.webm,.mov" hidden><small class="file-format" title="实际格式支持取决于当前浏览器或客户端的解码器">推荐 H.264 / AAC 的 MP4 文件</small></section>
   <div id="active-source" class="source-actions active-source" hidden><span id="provider" class="subtle"></span><span id="broadcast-status" class="subtle" role="status"></span><button id="next-episode" class="button soft small" type="button" title="读取原站剧集列表，让整个房间切换到下一集；B站支持同一视频的分P" hidden>下一集 →</button><button id="stop-broadcast" class="text-button" type="button" hidden>停止共享</button></div>
 </section>`;
 

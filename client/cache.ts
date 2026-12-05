@@ -22,9 +22,18 @@ import { cacheStream } from './cache-stream';
 import { mp4Bootstrap, partOffsets, type CacheParts } from '../shared/cache-parts';
 import { cacheTimeline, type CacheTimeline } from '../shared/cache-timeline';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { CacheRecovery } from './cache-recovery';
+import { CacheRecovery, CacheTransferError } from './cache-recovery';
 
 const PREFIX = 'videosreeeen-';
+export type PeerMovie = { size: number; fingerprint: string; file?: File };
+
+export async function peerMovieFingerprint(file: File) {
+  const hash = sha256.create();
+  for (let offset = 0; offset < file.size; offset += BLOCK_SIZE)
+    hash.update(new Uint8Array(await file.slice(offset, offset + BLOCK_SIZE).arrayBuffer()));
+  const raw = Array.from(hash.digest(), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return hexDigest(new TextEncoder().encode(raw));
+}
 export class DeviceCache {
   private controller: AbortController | null = null;
   private browserName = '';
@@ -116,9 +125,10 @@ export class DeviceCache {
     jobId: string,
     server: string,
     planPath: string,
-    source: Source,
+    source: Source | undefined,
     parts: CacheParts = 1,
     sliding = false,
+    peerMovie?: PeerMovie,
   ) {
     await this.clear();
     this.jobId = jobId;
@@ -130,7 +140,7 @@ export class DeviceCache {
     this.sourceBytes = 0;
     const signal = this.controller.signal;
     try {
-      await this.download(jobId, server, planPath, source, signal);
+      await this.download(jobId, server, planPath, source, signal, peerMovie);
     } catch (cause) {
       // Failure during planning/probing must clean up too, without clearing a
       // later job that replaced this one while a response was in flight.
@@ -142,26 +152,34 @@ export class DeviceCache {
     jobId: string,
     server: string,
     planPath: string,
-    source: Source,
+    source: Source | undefined,
     signal: AbortSignal,
+    peerMovie?: PeerMovie,
   ) {
     let plan: CachePlan;
-    const response = await cacheRequest(
-      new URL(planPath, server),
-      AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-      {},
-      'plan',
-    );
-    if (response.ok) plan = (await response.json()) as CachePlan;
-    else if (response.status === 501) {
-      plan =
-        source.kind === 'hls'
-          ? await buildHlsPlan(source, async (url) =>
-              this.network('text', jobId, url, source.referer),
-            )
-          : directPlan(source);
-    } else throw new Error(await response.text());
-    validatePlan(plan);
+    if (peerMovie) {
+      plan = { kind: 'file', entry: 'video.mp4', files: [{ name: 'video.mp4' }] };
+      if (peerMovie.file && peerMovie.file.size !== peerMovie.size)
+        throw new Error('本地影片大小已变化');
+    } else {
+      if (!source) throw new Error('缺少可缓存的视频源');
+      const response = await cacheRequest(
+        new URL(planPath, server),
+        AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+        {},
+        'plan',
+      );
+      if (response.ok) plan = (await response.json()) as CachePlan;
+      else if (response.status === 501) {
+        plan =
+          source.kind === 'hls'
+            ? await buildHlsPlan(source, async (url) =>
+                this.network('text', jobId, url, source.referer),
+              )
+            : directPlan(source);
+      } else throw new Error(await response.text());
+      validatePlan(plan);
+    }
     for (const file of plan.files) if (file.url) file.url = new URL(file.url, server).href;
     signal.throwIfAborted();
     if (plan.kind === 'hls') {
@@ -181,7 +199,9 @@ export class DeviceCache {
     const urls = plan.files.map(
       (f) => [...new Set([f.directUrl, f.url].filter(Boolean))] as string[],
     );
-    let files = await this.peers.suggestedFiles(plan.files.map((f) => f.name));
+    let files = peerMovie
+      ? [{ name: plan.entry, size: peerMovie.size }]
+      : await this.peers.suggestedFiles(plan.files.map((f) => f.name));
     if (!files) {
       files = [];
       try {
@@ -234,7 +254,7 @@ export class DeviceCache {
     }
     const total = files.reduce((n, f) => n + f.size, 0);
     if (total > MAX_CACHE) throw new Error('视频超过 4 GiB 缓存上限');
-    const browser = await this.prepare(jobId, plan, files);
+    const browser = await this.prepare(jobId, plan, files, !!peerMovie);
     const disk = this.disk;
     const cacheKey = (file: number, offset: number) =>
       new URL(`/__cache__/${jobId}/${files![file]!.name}/${offset}`, location.origin).href;
@@ -309,6 +329,23 @@ export class DeviceCache {
         signal.throwIfAborted();
         const length = Math.min(BLOCK_SIZE, f.size - block.offset);
         const preferred = block.ordinal % distribution.count === distribution.index;
+        if (peerMovie) {
+          const data = peerMovie.file
+            ? new Uint8Array(
+                await peerMovie.file.slice(block.offset, block.offset + length).arrayBuffer(),
+              )
+            : await this.recover(signal, async () => {
+                const data = await this.peers.get(file, block.offset, 5000);
+                if (!data)
+                  throw new CacheTransferError(
+                    '未收到影片分块，请确认提供者已开始缓存并保持在线，且成员之间可直连。',
+                  );
+                return data;
+              });
+          if (!peerMovie.file) this.peerBytes += data.length;
+          await store(block.offset, data);
+          continue;
+        }
         let data = await this.peers.get(
           file,
           block.offset,
@@ -426,6 +463,8 @@ export class DeviceCache {
       };
     }
     signal.throwIfAborted();
+    if (peerMovie && ready.fingerprint !== peerMovie.fingerprint)
+      throw new Error('影片完整校验失败，请重新缓存');
     this.progress({ ...ready, peerBytes: this.peerBytes, sourceBytes: this.sourceBytes });
   }
   private async downloadParts(
@@ -731,7 +770,7 @@ export class DeviceCache {
       sourceBytes: this.sourceBytes,
     });
   }
-  private async prepare(jobId: string, plan: CachePlan, files: FileInfo[]) {
+  private async prepare(jobId: string, plan: CachePlan, files: FileInfo[], requireDisk: boolean) {
     if (isNative) {
       await nativeCall('cacheIO', {
         action: 'init',
@@ -758,7 +797,7 @@ export class DeviceCache {
       (estimate.quota ?? 0) - (estimate.usage ?? 0) < total + (large ? 256 : 32) * 1024 ** 2
     )
       throw new Error('浏览器可用存储不足');
-    if (large || external || this.parts > 1) {
+    if (requireDisk || large || external || this.parts > 1) {
       this.disk = await BrowserDiskCache.create(
         jobId,
         files,

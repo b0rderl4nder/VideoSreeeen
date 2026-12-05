@@ -47,6 +47,7 @@ export interface Room {
   cleaned: boolean;
   cacheParts?: 1 | 2 | 3;
   cacheSliding?: boolean;
+  peerFileStarted?: boolean;
   kickVote?: {
     id: string;
     target: string;
@@ -146,11 +147,22 @@ export class Rooms {
     this.rooms.set(code, room);
     return { room, seat: this.addSeat(room, name, socket) };
   }
-  join(invite: string, name: string, socket: RoomSocket, resume?: string) {
+  join(
+    invite: string,
+    name: string,
+    socket: RoomSocket,
+    resume?: string,
+    peerFileSupported = false,
+  ) {
     const parsed = parseInvite(invite);
     const room = parsed && this.rooms.get(parsed.code);
     if (!room || !same(room.token, parsed!.token))
       throw new RoomError('invalid_invite', '房间不存在、邀请不正确或服务已重启');
+    if (room.media?.peerFile && !room.cleaned && !peerFileSupported)
+      throw new RoomError(
+        'peer_file_version',
+        '房间正在使用本地文件互传，请使用支持磁盘缓存的最新版加入',
+      );
     if (resume && room.kickedResumes?.includes(createHash('sha256').update(resume).digest('hex')))
       throw new RoomError('kicked', '此成员已被房间票选移出');
     let seat = resume && [...room.members.values()].find((s) => same(s.resume, resume));
@@ -205,6 +217,20 @@ export class Rooms {
   }
   cacheReady(room: Room) {
     const seats = [...room.members.values()];
+    if (room.media?.peerFile) {
+      const ready = seats.filter(
+        (s) =>
+          s.online &&
+          s.cache.state === 'ready' &&
+          s.cache.epoch === room.epoch &&
+          s.cache.fingerprint === room.media!.peerFile!.fingerprint,
+      );
+      return (
+        !room.cleaned &&
+        ready.length > 0 &&
+        (room.peerFileStarted === true || ready.length === seats.length)
+      );
+    }
     if ((room.cacheParts ?? 1) > 1) {
       const first = seats[0]?.cache.parts?.[0];
       const minimum = Math.min(...seats.map((s) => s.cache.parts?.length ?? 0));
@@ -332,6 +358,7 @@ export class Rooms {
       mode: room.mode,
       epoch: room.epoch,
       cacheReady: this.cacheReady(room),
+      peerFileStarted: room.peerFileStarted === true,
       cacheParts: room.cacheParts ?? 1,
       cacheSliding: room.cacheSliding === true,
       ...(room.cacheSliding ? { cacheWindow: this.cacheWindow(room) } : {}),
@@ -343,6 +370,7 @@ export class Rooms {
         cache: seat.cache,
         ended: seat.ended,
         cachePartsSupported: seat.cachePartsSupported === true,
+        peerFileSupported: seat.peerFileSupported === true,
         cacheWindowSupported: seat.cacheWindowSupported === true,
         ...(seat.playbackReadyEvents ? { playbackReady: seat.playbackReady === true } : {}),
       })),
@@ -458,16 +486,22 @@ export class Rooms {
     this.bump(room);
   }
   private pauseForBarrier(room: Room) {
-    if (room.mode === 'cache' && !room.playback.paused && !this.cacheReady(room)) this.paused(room);
+    if (
+      room.mode === 'cache' &&
+      !room.peerFileStarted &&
+      !room.playback.paused &&
+      !this.cacheReady(room)
+    )
+      this.paused(room);
+  }
+  private everyoneEnded(room: Room) {
+    const seats = [...room.members.values()];
+    if (!room.media?.peerFile) return seats.every((s) => s.online && s.ended);
+    const watching = seats.filter((s) => s.online && s.cache.state === 'ready');
+    return watching.length > 0 && watching.every((s) => s.ended);
   }
   private finishIfEveryoneEnded(room: Room) {
-    if (
-      !room.media ||
-      room.cleaned ||
-      room.members.size === 0 ||
-      ![...room.members.values()].every((s) => s.online && s.ended)
-    )
-      return;
+    if (!room.media || room.cleaned || room.members.size === 0 || !this.everyoneEnded(room)) return;
     this.paused(room);
     room.cleaned = true;
     this.broadcast(room, { type: 'cleanup', mediaId: room.media.id, epoch: room.epoch });
@@ -533,11 +567,16 @@ export class Rooms {
         break;
       }
       case 'unshare': {
-        if (room.media?.broadcast?.host !== seat.id)
+        if (
+          !room.media ||
+          (room.media.broadcast?.host !== seat.id &&
+            !(room.media.peerFile && room.media.sharedBy === seat.id && !room.peerFileStarted))
+        )
           throw new RoomError('not_host', '只有提供者可以结束共享');
         this.broadcast(room, { type: 'cleanup', mediaId: room.media.id, epoch: room.epoch });
         room.media = null;
         room.mode = 'stream';
+        room.peerFileStarted = false;
         room.epoch++;
         room.cleaned = false;
         room.mediaToken = token();
@@ -554,6 +593,21 @@ export class Rooms {
         break;
       }
       case 'media': {
+        const replacingPeerFile = !!room.media?.peerFile;
+        if (
+          message.media.peerFile &&
+          (message.media.source ||
+            message.media.broadcast ||
+            message.media.provider !== 'local' ||
+            !message.media.duration ||
+            !/^https:\/\/videosreeeen\.local\/file\/[a-f0-9-]{36}$/.test(message.media.url))
+        )
+          throw new RoomError('invalid_peer_file', '本地文件互传信息无效');
+        if (message.media.peerFile && ![...room.members.values()].every((s) => s.peerFileSupported))
+          throw new RoomError(
+            'peer_file_version',
+            '本地文件互传需要房间成员全部使用支持此功能的版本',
+          );
         if (message.media.broadcast && message.media.broadcast.host !== seat.id)
           throw new RoomError('invalid_host', '只能共享自己的画面');
         const upgrade =
@@ -573,7 +627,12 @@ export class Rooms {
           this.broadcast(room, { type: 'cleanup', mediaId: room.media.id, epoch: room.epoch });
         const sharedBy = upgrade ? (room.media?.sharedBy ?? seat.id) : seat.id;
         room.media = { ...message.media, id: randomUUID(), sharedBy };
-        if (room.media.broadcast) room.mode = 'stream';
+        room.peerFileStarted = false;
+        if (room.media.peerFile) {
+          room.mode = 'cache';
+          room.cacheParts = 1;
+          room.cacheSliding = false;
+        } else if (room.media.broadcast || replacingPeerFile) room.mode = 'stream';
         room.epoch++;
         room.cleaned = false;
         room.mediaToken = token();
@@ -600,6 +659,8 @@ export class Rooms {
         break;
       }
       case 'mode': {
+        if (room.media?.peerFile)
+          throw new RoomError('peer_file_mode', '本地文件只支持完整缓存，请重新选择影片');
         if (!room.media) throw new RoomError('no_media', '请先分享视频');
         if (message.mode === 'cache' && room.media.broadcast)
           throw new RoomError('broadcast_mode', '实时画面不使用共同缓存');
@@ -638,6 +699,9 @@ export class Rooms {
           throw new RoomError('live_control', '屏幕共享请在原站播放器操作');
         if (room.mode === 'cache' && !this.cacheReady(room) && message.action === 'play')
           throw new RoomError('cache_wait', '等待所有成员完整缓存同一视频');
+        if (room.media.peerFile && (seat.cache.state !== 'ready' || room.cleaned))
+          throw new RoomError('cache_wait', '请先完成本机文件缓存');
+        if (room.media.peerFile && message.action === 'play') room.peerFileStarted = true;
         let position = positionAt(
           room.playback.position,
           room.playback.paused,
@@ -698,6 +762,13 @@ export class Rooms {
           (!message.fingerprint || message.progress !== 1 || message.bytes < 1)
         )
           throw new RoomError('invalid_cache', '缓存尚不完整');
+        if (
+          room.media.peerFile &&
+          message.state === 'ready' &&
+          (message.bytes !== room.media.peerFile.size ||
+            message.fingerprint !== room.media.peerFile.fingerprint)
+        )
+          throw new RoomError('invalid_cache', '文件与提供者的电影不一致');
         seat.cache = {
           state: message.state,
           progress: message.progress,
@@ -738,6 +809,19 @@ export class Rooms {
           message.epoch !== room.epoch ||
           message.position < message.duration - 2 ||
           (room.media.duration && Math.abs(room.media.duration - message.duration) > 2)
+        )
+          return;
+        if (
+          room.media.peerFile &&
+          (!room.peerFileStarted ||
+            seat.cache.state !== 'ready' ||
+            positionAt(
+              room.playback.position,
+              room.playback.paused,
+              room.playback.rate,
+              this.now() - room.playback.at,
+            ) <
+              message.duration - 2)
         )
           return;
         seat.ended = true;
