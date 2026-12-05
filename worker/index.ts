@@ -69,6 +69,7 @@ export default {
         mediaRelay: false,
         p2p: true,
         roomRouting: true,
+        peerFile: true,
         voice: true,
         broadcastRelay: true,
         iceServers: JSON.parse(env.ICE_SERVERS ?? '[{"urls":"stun:stun.cloudflare.com:3478"}]'),
@@ -244,10 +245,17 @@ export class WatchRoom extends DurableObject<Env> {
         } else {
           if (parseInvite(msg.invite)?.code !== this.room?.code)
             throw new RoomError('invalid_invite', '房间不存在或邀请不正确');
-          result = this.rooms.join(msg.invite, msg.name, socket, msg.resume);
+          result = this.rooms.join(
+            msg.invite,
+            msg.name,
+            socket,
+            msg.resume,
+            msg.capabilities?.includes('peer-file-v1'),
+          );
         }
         c.memberId = result.seat.id;
         result.seat.latencyEvents = msg.capabilities?.includes('latency-v1') === true;
+        result.seat.peerFileSupported = msg.capabilities?.includes('peer-file-v1') === true;
         result.seat.cachePartsSupported = msg.capabilities?.includes('cache-parts-v1') === true;
         result.seat.cacheWindowSupported = msg.capabilities?.includes('cache-window-v1') === true;
         result.seat.playbackReadyEvents = msg.capabilities?.includes('playback-ready-v1') === true;

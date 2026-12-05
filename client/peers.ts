@@ -98,7 +98,13 @@ export class RoomPeers {
       }
   }
   private create(id: string) {
-    const pc = new RTCPeerConnection({ iceServers: this.configs });
+    const iceServers = this.room?.media?.peerFile
+      ? this.configs.flatMap(({ urls }) => {
+          const stun = (Array.isArray(urls) ? urls : [urls]).filter((url) => /^stuns?:/i.test(url));
+          return stun.length ? [{ urls: stun }] : [];
+        })
+      : this.configs;
+    const pc = new RTCPeerConnection({ iceServers });
     const peer: Peer = {
       pc,
       have: new Map(),
@@ -148,12 +154,16 @@ export class RoomPeers {
         if (this.peers.get(message.from) !== peer) return;
         const d = message.data;
         if (d.kind === 'candidate') {
+          if (this.room?.media?.peerFile && /\btyp relay\b/.test(d.candidate)) return;
           const c = { candidate: d.candidate, sdpMid: d.sdpMid, sdpMLineIndex: d.sdpMLineIndex };
           if (peer.pc.remoteDescription) await peer.pc.addIceCandidate(c);
           else if (peer.candidates.length < 64) peer.candidates.push(c);
         } else {
           if ((d.type === 'offer') !== this.me > message.from) return;
-          await peer.pc.setRemoteDescription({ type: d.type, sdp: d.sdp });
+          const sdp = this.room?.media?.peerFile
+            ? d.sdp.replace(/^a=candidate:.*\btyp relay\b[^\r\n]*\r?\n/gm, '')
+            : d.sdp;
+          await peer.pc.setRemoteDescription({ type: d.type, sdp });
           for (const c of peer.candidates.splice(0)) await peer.pc.addIceCandidate(c);
           if (d.type === 'offer') {
             const answer = await peer.pc.createAnswer();
