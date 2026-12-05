@@ -30,6 +30,7 @@ interface Pending {
   size: number;
   resolve: (data: Uint8Array | null) => void;
   timer: ReturnType<typeof setTimeout>;
+  idleMs: number;
 }
 interface Peer {
   pc: RTCPeerConnection;
@@ -41,6 +42,7 @@ interface Peer {
   signals: Promise<void>;
   uploads: number;
   sending: Promise<void>;
+  advertising: Promise<void>;
 }
 const keyOf = (file: number, offset: number) => `${file}:${offset}`;
 
@@ -51,6 +53,7 @@ export class RoomPeers {
   private room: Snapshot | null = null;
   private me = '';
   private planKey = '';
+  private planVersion = 0;
   private files: FileInfo[] = [];
   private inventory = new Map<string, Have>();
   private read: ((file: number, offset: number) => Promise<Uint8Array>) | null = null;
@@ -113,6 +116,7 @@ export class RoomPeers {
       signals: Promise.resolve(),
       uploads: 0,
       sending: Promise.resolve(),
+      advertising: Promise.resolve(),
     };
     this.peers.set(id, peer);
     pc.onicecandidate = (e) => {
@@ -206,11 +210,14 @@ export class RoomPeers {
     if (!this.planKey) return;
     this.emit(p, { type: 'hello', key: this.planKey, files: this.files, reply });
     const have = [...this.inventory.values()];
+    const planVersion = this.planVersion;
+    const queue = this.room?.media?.peerFile ? 'advertising' : 'sending';
     for (let i = 0; i < have.length; i += 64) {
       const batch = have.slice(i, i + 64);
-      p.sending = p.sending
+      p[queue] = p[queue]
         .then(async () => {
           await this.drain(p);
+          if (planVersion !== this.planVersion) return;
           this.emit(p, {
             type: 'have',
             key: this.planKey,
@@ -321,6 +328,10 @@ export class RoomPeers {
           return;
         }
         pending.parts.push(m.data);
+        if (pending.idleMs) {
+          clearTimeout(pending.timer);
+          pending.timer = setTimeout(() => this.resolve(p, null), pending.idleMs);
+        }
       } else if (m.type === 'miss') this.resolve(p, null);
       else if (m.type === 'end') {
         // Decode each frame separately: every frame may contain base64 padding.
@@ -377,11 +388,22 @@ export class RoomPeers {
       pending.resolve(data);
     }
   }
-  async start(files: FileInfo[], read: (file: number, offset: number) => Promise<Uint8Array>) {
+  async start(
+    files: FileInfo[],
+    read: (file: number, offset: number) => Promise<Uint8Array>,
+    hashes?: string[],
+  ) {
+    const planVersion = ++this.planVersion;
+    const planKey = await hexDigest(new TextEncoder().encode(JSON.stringify(files)));
+    if (planVersion !== this.planVersion) return;
     this.inventory.clear();
     this.files = files;
     this.read = read;
-    this.planKey = await hexDigest(new TextEncoder().encode(JSON.stringify(files)));
+    this.planKey = planKey;
+    hashes?.forEach((hash, index) => {
+      const offset = index * BLOCK_SIZE;
+      this.inventory.set(keyOf(0, offset), { file: 0, offset, hash });
+    });
     for (const p of this.peers.values()) this.hello(p);
   }
   async suggestedFiles(names: string[], wait = 800): Promise<FileInfo[] | null> {
@@ -426,8 +448,9 @@ export class RoomPeers {
         if (!hash || attempted.has(p) || p.pending || p.channel?.readyState !== 'open') continue;
         const data = await new Promise<Uint8Array | null>((resolve) => {
           const id = crypto.randomUUID();
-          const timer = setTimeout(() => this.resolve(p, null), 5000);
-          p.pending = { id, file, offset, hash, parts: [], size: 0, resolve, timer };
+          const idleMs = memberFile ? 8000 : 0;
+          const timer = setTimeout(() => this.resolve(p, null), idleMs || 5000);
+          p.pending = { id, file, offset, hash, parts: [], size: 0, resolve, timer, idleMs };
           if (!this.emit(p, { type: 'get', key: this.planKey, id, file, offset }))
             this.resolve(p, null);
         });
@@ -447,6 +470,9 @@ export class RoomPeers {
       (p) => p.have.size > 0 && p.channel?.readyState === 'open',
     );
   }
+  hasOpenChannel() {
+    return [...this.peers.values()].some((p) => p.channel?.readyState === 'open');
+  }
   distribution() {
     const ids = (
       this.room?.members
@@ -456,6 +482,7 @@ export class RoomPeers {
     return { index: Math.max(0, ids.indexOf(this.me)), count: Math.max(1, ids.length) };
   }
   resetCache() {
+    this.planVersion++;
     for (const p of this.peers.values()) {
       this.emit(p, { type: 'reset' });
       this.resolve(p, null);

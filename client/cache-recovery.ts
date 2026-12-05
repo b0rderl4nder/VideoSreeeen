@@ -67,7 +67,7 @@ export class CacheRecovery {
                   ? '缓存目录需要重新允许写入，已保留完成的缓存。'
                   : '缓存文件暂被占用，已保留完成的缓存；可稍后继续。'
               : cause instanceof PeerFileTransferError
-                ? '暂未收到直连分块，已保留缓存。请确认至少一位已有所需分块的成员仍在线，再点继续。'
+                ? cause.message
                 : '下载暂时中断，已保留完成的缓存；网络恢复后可继续。';
           await new Promise<void>((resolve, reject) => {
             const retry = () => {

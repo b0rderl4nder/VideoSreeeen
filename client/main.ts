@@ -19,7 +19,7 @@ import { PROTOCOL, parseInvite, serverOrigin, invitationServer } from '../shared
 import { describeUrl } from '../shared/sites';
 import { nextEpisode } from '../shared/episodes';
 import { positionAt, reconcile } from '../shared/sync';
-import { DeviceCache, peerMovieFingerprint } from './cache';
+import { DeviceCache, inspectMovieOriginal } from './cache';
 import { MAX_CACHE } from '../shared/cache-plan';
 import { BrowserDiskCache } from './disk-cache';
 import { RoomPeers } from './peers';
@@ -391,8 +391,10 @@ let broadcastRelayEnabled = false;
 let peerMoviesEnabled = false;
 let roomRouting = false;
 let serverConfigLoaded = false;
-let selectedPeerMovie: { url: string; roomCode: string; file: File } | undefined;
-let preparingPeerMovie = false;
+let selectedPeerMovie:
+  | { url: string; roomCode: string; original: Awaited<ReturnType<typeof inspectMovieOriginal>> }
+  | undefined;
+let preparingPeerMovie: AbortController | undefined;
 let relayPlaybackUrl = '';
 let clearing: Promise<void> = Promise.resolve();
 let clearingBusy = false,
@@ -1397,7 +1399,7 @@ function render() {
       : '';
   renderLiveStatus();
   $<HTMLButtonElement>('peer-movie-button').disabled =
-    !joined || !peerMoviesEnabled || preparingPeerMovie || pendingControl;
+    !joined || !peerMoviesEnabled || !!preparingPeerMovie || pendingControl;
   $<HTMLButtonElement>('local-video-button').disabled =
     !joined || broadcastBusy || !!pendingBroadcastUrl;
   $<HTMLButtonElement>('broadcast-site').disabled =
@@ -1460,6 +1462,7 @@ function render() {
     const name = document.createElement('strong');
     name.textContent = member.name + (member.id === memberId ? '（我）' : '');
     const detail = document.createElement('small');
+    const fileProvider = media?.peerFile && media.sharedBy === member.id;
     detail.textContent = !member.online
       ? '已断线 · 等待重连'
       : room!.finished
@@ -1467,8 +1470,14 @@ function render() {
         : room!.mode === 'cache'
           ? {
               idle: '等待缓存',
-              downloading: `缓存 ${Math.floor(member.cache.progress * 100)}%`,
-              ready: '缓存完成',
+              downloading: fileProvider
+                ? '准备影片'
+                : media?.peerFile
+                  ? member.cache.bytes
+                    ? `已缓存 ${(member.cache.bytes / 1024 ** 2).toFixed(2)} MiB`
+                    : '等待影片数据'
+                  : `缓存 ${Math.floor(member.cache.progress * 100)}%`,
+              ready: fileProvider ? '影片已就绪' : '缓存完成',
               error: member.cache.error ?? '缓存失败',
             }[member.cache.state]
           : '在线';
@@ -1530,7 +1539,8 @@ function render() {
   const needsCache = !!caching && (!room?.cacheReady || loadedKind !== 'cache');
   $('cache-overlay').hidden = !needsCache || preview;
   $('cache-overlay').classList.toggle('cache-failed', mine?.state === 'error');
-  $('cache-progress').style.width = `${Math.round((mine?.progress ?? 0) * 100)}%`;
+  $('cache-progress').parentElement!.hidden = cache.servingOriginal;
+  $('cache-progress').style.width = `${(mine?.progress ?? 0) * 100}%`;
   $('cache-title').textContent = room?.finished
     ? cleanupState === 'done'
       ? '这一幕已结束，缓存已清理'
@@ -1540,9 +1550,13 @@ function render() {
     : mine?.parts?.length && mine.state === 'downloading'
       ? `首批已就绪 · 后台缓存 ${Math.floor(mine.progress * 100)}%`
       : mine?.state === 'ready'
-        ? '本机已准备好'
+        ? cache.servingOriginal
+          ? '原片已就绪'
+          : '本机已准备好'
         : mine?.state === 'downloading'
-          ? `正在完整缓存 · ${Math.floor(mine.progress * 100)}%`
+          ? media?.peerFile
+            ? '正在接收影片'
+            : `正在完整缓存 · ${Math.floor(mine.progress * 100)}%`
           : mine?.state === 'error'
             ? cachePlaybackFailed
               ? '播放暂时中断 · 缓存已保留'
@@ -1561,11 +1575,13 @@ function render() {
     mine?.state === 'error'
       ? (mine.error ?? '缓存失败')
       : mine?.state === 'ready'
-        ? '等待其他朋友准备好，再开始播放。'
+        ? cache.servingOriginal
+          ? '直接从你选的原片发送。等待其他成员缓存后即可开播。'
+          : '等待其他朋友准备好，再开始播放。'
         : room?.media?.peerFile
           ? `影片 ${(room.media.peerFile.size / 1024 ** 2).toFixed(1)} MiB · ${room.members.length} 位成员。直连接收并完整校验后开播，看完清理本机缓存。`
           : '优先从房间成员互传，连接失败时回退下载。看完自动清理。';
-  if (mine?.peerBytes !== undefined)
+  if (!media?.peerFile && mine?.peerBytes !== undefined)
     $('cache-description').textContent +=
       ` 已从成员接收 ${(mine.peerBytes / 1024 ** 2).toFixed(1)} MiB，源站 ${((mine.sourceBytes ?? 0) / 1024 ** 2).toFixed(1)} MiB。`;
   if (cacheNote && mine?.state !== 'error') $('cache-description').textContent += ' ' + cacheNote;
@@ -1628,6 +1644,27 @@ function renderLatencies() {
 }
 function renderNetworkStatus() {
   if (!room) return;
+  const mine = room.members.find((member) => member.id === memberId)?.cache;
+  if (
+    room.media?.peerFile &&
+    connected &&
+    !room.finished &&
+    (mine?.state === 'downloading' || cache.waitingForPeer)
+  ) {
+    const bytes = Math.max(mine?.bytes ?? 0, lastCacheProgress?.bytes ?? 0);
+    if (bytes === 0) {
+      const linked = peers.hasOpenChannel();
+      $('cache-title').textContent = linked
+        ? '已连接 · 等待影片数据'
+        : cache.waitingForPeer
+          ? '未能建立成员直连'
+          : '正在连接影片提供者';
+      if (cache.waitingForPeer) $('cache-button').textContent = '重试直连';
+    } else if (!cache.waitingForPeer) {
+      $('cache-title').textContent =
+        `已缓存 ${(bytes / 1024 ** 2).toFixed(2)} / ${(room.media.peerFile.size / 1024 ** 2).toFixed(2)} MiB`;
+    }
+  }
   const local =
     !!room.media?.source &&
     !room.media.broadcast &&
@@ -1718,6 +1755,7 @@ function renderChat() {
   messages.scrollTop = nearBottom ? messages.scrollHeight : previousTop;
 }
 async function clearPlayback(keepSite = false, keepPreview = false) {
+  preparingPeerMovie?.abort();
   movieBoost.reset();
   cacheContext = null;
   lastCacheProgress = null;
@@ -2319,7 +2357,8 @@ $<HTMLInputElement>('peer-movie-input').onchange = async () => {
   }
   const code = room.code,
     revision = room.revision;
-  preparingPeerMovie = true;
+  const preparation = new AbortController();
+  preparingPeerMovie = preparation;
   $('peer-movie-button').textContent = '正在校验本机影片…';
   render();
   try {
@@ -2330,7 +2369,10 @@ $<HTMLInputElement>('peer-movie-input').onchange = async () => {
       probe.muted = true;
       probe.preload = 'auto';
       probe.src = objectUrl;
-      await waitForPlayable(probe, AbortSignal.timeout(15000));
+      await waitForPlayable(
+        probe,
+        AbortSignal.any([preparation.signal, AbortSignal.timeout(15000)]),
+      );
       duration = probe.duration;
       if (!probe.videoWidth || !Number.isFinite(duration) || duration <= 0)
         throw new Error('无法读取影片，请选择设备支持的 MP4 视频');
@@ -2339,13 +2381,13 @@ $<HTMLInputElement>('peer-movie-input').onchange = async () => {
       probe.load();
       URL.revokeObjectURL(objectUrl);
     }
-    const fingerprint = await peerMovieFingerprint(file);
+    const original = await inspectMovieOriginal(file, preparation.signal);
     if (!connected || room?.code !== code || room.revision !== revision) {
       toast('房间状态已变化，请重新选择影片');
       return;
     }
     const url = `https://videosreeeen.local/file/${crypto.randomUUID()}`;
-    selectedPeerMovie = { url, roomCode: code, file };
+    selectedPeerMovie = { url, roomCode: code, original };
     operation({
       type: 'media',
       media: {
@@ -2353,13 +2395,13 @@ $<HTMLInputElement>('peer-movie-input').onchange = async () => {
         title: file.name.trim().slice(0, 200) || '本地电影',
         duration,
         provider: 'local',
-        peerFile: { size: file.size, fingerprint },
+        peerFile: { size: file.size, fingerprint: original.fingerprint },
       },
     });
   } catch (cause) {
-    error(cause);
+    if (!preparation.signal.aborted) error(cause);
   } finally {
-    preparingPeerMovie = false;
+    preparingPeerMovie = undefined;
     $('peer-movie-button').textContent = '传文件 · 缓存后开播';
     render();
   }
@@ -3251,6 +3293,8 @@ function startCache() {
     if (!room?.media) return;
     const mediaId = room.media.id,
       epoch = room.epoch;
+    const original =
+      selectedPeerMovie?.url === room.media.url ? selectedPeerMovie.original : undefined;
     const jobId = crypto.randomUUID();
     const ticket = ++cacheStartTicket;
     cacheStartBusy = true;
@@ -3258,10 +3302,16 @@ function startCache() {
     send({ type: 'cache', mediaId, epoch, state: 'downloading', progress: 0, bytes: 0 });
     render();
     try {
-      if (!isNative && canChooseCacheDirectory() && !cacheDirectory() && !room.media.peerFile) {
+      if (
+        !original &&
+        !isNative &&
+        canChooseCacheDirectory() &&
+        !cacheDirectory() &&
+        !room.media.peerFile
+      ) {
         await chooseCacheDirectory();
         renderCacheLocation();
-      } else if (!isNative) await authorizeCacheDirectory();
+      } else if (!original && !isNative) await authorizeCacheDirectory();
       await clearing;
       if (
         room?.media?.id !== mediaId ||
@@ -3289,7 +3339,7 @@ function startCache() {
         room.cacheSliding === true,
         room.media.peerFile && {
           ...room.media.peerFile,
-          file: selectedPeerMovie?.url === room.media.url ? selectedPeerMovie?.file : undefined,
+          original,
         },
       );
     } catch (e) {
