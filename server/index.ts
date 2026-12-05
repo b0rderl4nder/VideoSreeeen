@@ -160,6 +160,7 @@ export function createApp(
             p2p: true,
             peerFile: true,
             localFilm: true,
+            filmEditions: true,
             fileRelay: options.fileRelay !== false,
             iceServers: JSON.parse(
               process.env.ICE_SERVERS ?? '[{"urls":"stun:stun.cloudflare.com:3478"}]',
@@ -348,12 +349,14 @@ export function createApp(
                   msg.resume,
                   msg.capabilities?.includes('peer-file-v1'),
                   msg.capabilities?.includes('local-film-v1'),
+                  msg.capabilities?.includes('film-editions-v1'),
                 );
           room = result.room;
           seat = result.seat;
           seat.latencyEvents = msg.capabilities?.includes('latency-v1') === true;
           seat.peerFileSupported = msg.capabilities?.includes('peer-file-v1') === true;
           seat.localFilmSupported = msg.capabilities?.includes('local-film-v1') === true;
+          seat.filmEditionsSupported = msg.capabilities?.includes('film-editions-v1') === true;
           seat.cachePartsSupported = msg.capabilities?.includes('cache-parts-v1') === true;
           seat.cacheWindowSupported = msg.capabilities?.includes('cache-window-v1') === true;
           seat.playbackReadyEvents = msg.capabilities?.includes('playback-ready-v1') === true;
