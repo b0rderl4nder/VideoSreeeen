@@ -75,6 +75,7 @@ export default {
         roomRouting: true,
         peerFile: true,
         localFilm: true,
+        filmEditions: true,
         fileRelay: env.FILE_RELAY === '1',
         voice: true,
         broadcastRelay: true,
@@ -275,12 +276,14 @@ export class WatchRoom extends DurableObject<Env> {
             msg.resume,
             msg.capabilities?.includes('peer-file-v1'),
             msg.capabilities?.includes('local-film-v1'),
+            msg.capabilities?.includes('film-editions-v1'),
           );
         }
         c.memberId = result.seat.id;
         result.seat.latencyEvents = msg.capabilities?.includes('latency-v1') === true;
         result.seat.peerFileSupported = msg.capabilities?.includes('peer-file-v1') === true;
         result.seat.localFilmSupported = msg.capabilities?.includes('local-film-v1') === true;
+        result.seat.filmEditionsSupported = msg.capabilities?.includes('film-editions-v1') === true;
         result.seat.cachePartsSupported = msg.capabilities?.includes('cache-parts-v1') === true;
         result.seat.cacheWindowSupported = msg.capabilities?.includes('cache-window-v1') === true;
         result.seat.playbackReadyEvents = msg.capabilities?.includes('playback-ready-v1') === true;

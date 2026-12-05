@@ -11,6 +11,7 @@ import {
   type Snapshot,
 } from '../shared/protocol';
 import { positionAt } from '../shared/sync';
+import { sameFilmEdition } from '../shared/film-edition';
 import { RTT_TTL } from './latency';
 
 const token = () => randomBytes(24).toString('base64url');
@@ -154,6 +155,7 @@ export class Rooms {
     resume?: string,
     peerFileSupported = false,
     localFilmSupported = false,
+    filmEditionsSupported = false,
   ) {
     const parsed = parseInvite(invite);
     const room = parsed && this.rooms.get(parsed.code);
@@ -162,7 +164,11 @@ export class Rooms {
     if (
       room.media?.peerFile &&
       !room.cleaned &&
-      !(room.media.peerFile.localOnly ? localFilmSupported : peerFileSupported)
+      !(room.media.peerFile.edition
+        ? filmEditionsSupported
+        : room.media.peerFile.localOnly
+          ? localFilmSupported
+          : peerFileSupported)
     )
       throw new RoomError(
         'peer_file_version',
@@ -377,6 +383,7 @@ export class Rooms {
         cachePartsSupported: seat.cachePartsSupported === true,
         peerFileSupported: seat.peerFileSupported === true,
         localFilmSupported: seat.localFilmSupported === true,
+        filmEditionsSupported: seat.filmEditionsSupported === true,
         cacheWindowSupported: seat.cacheWindowSupported === true,
         ...(seat.playbackReadyEvents ? { playbackReady: seat.playbackReady === true } : {}),
       })),
@@ -606,13 +613,20 @@ export class Rooms {
             message.media.broadcast ||
             message.media.provider !== 'local' ||
             !message.media.duration ||
+            (message.media.peerFile.edition &&
+              (!message.media.peerFile.localOnly ||
+                message.media.duration !== message.media.peerFile.edition.duration)) ||
             !/^https:\/\/videosreeeen\.local\/file\/[a-f0-9-]{36}$/.test(message.media.url))
         )
           throw new RoomError('invalid_peer_file', '本地文件互传信息无效');
         if (
           message.media.peerFile &&
           ![...room.members.values()].every((s) =>
-            message.media.peerFile?.localOnly ? s.localFilmSupported : s.peerFileSupported,
+            message.media.peerFile?.edition
+              ? s.filmEditionsSupported
+              : message.media.peerFile?.localOnly
+                ? s.localFilmSupported
+                : s.peerFileSupported,
           )
         )
           throw new RoomError('peer_file_version', '房间成员需要使用支持此本地播放方式的最新版');
@@ -781,8 +795,11 @@ export class Rooms {
         if (
           room.media.peerFile &&
           message.state === 'ready' &&
-          (message.bytes !== room.media.peerFile.size ||
-            message.fingerprint !== room.media.peerFile.fingerprint)
+          (message.fingerprint !== room.media.peerFile.fingerprint ||
+            (room.media.peerFile.edition
+              ? !message.filmEdition ||
+                !sameFilmEdition(room.media.peerFile.edition, message.filmEdition)
+              : message.bytes !== room.media.peerFile.size))
         )
           throw new RoomError('invalid_cache', '文件与提供者的电影不一致');
         seat.cache = {

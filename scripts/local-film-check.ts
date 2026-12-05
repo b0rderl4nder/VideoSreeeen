@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { chromium, type Page } from 'playwright';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -54,6 +56,7 @@ const origin =
 const config = (await (await fetch(origin + '/config')).json()) as {
   localFilm?: boolean;
   fileRelay?: boolean;
+  filmEditions?: boolean;
 };
 assert.equal(config.localFilm, true);
 if (!process.env.VS_PUBLIC_URL) assert.equal(config.fileRelay, true);
@@ -120,21 +123,97 @@ try {
   await setup(matchHost, [matchGuest]);
   await matchHost.locator('#local-sync-input').setInputFiles(file);
   await matchGuest.locator('#cache-title').filter({ hasText: '请选择本机影片' }).waitFor();
-  const freeBox = Buffer.from([0, 0, 0, 8, 102, 114, 101, 101]);
-  await matchGuest.locator('#local-sync-input').setInputFiles({
-    name: 'other.mp4',
-    mimeType: 'video/mp4',
-    buffer: Buffer.concat([original, freeBox]),
-  });
-  await matchGuest.locator('#cache-description').filter({ hasText: '不一致' }).waitFor();
+  const matchingFile = '.local/local-film-edition.webm';
+  if (config.filmEditions) {
+    const ffmpeg = (...args: string[]) =>
+      promisify(execFile)(
+        process.env.VS_FFMPEG || 'ffmpeg',
+        ['-hide_banner', '-loglevel', 'error', '-y', ...args],
+        { windowsHide: true },
+      );
+    const other = '.local/local-film-other.mp4',
+      cut = '.local/local-film-cut.mp4';
+    await ffmpeg(
+      '-i',
+      file,
+      '-vf',
+      'scale=320:180',
+      '-c:v',
+      'libvpx-vp9',
+      '-crf',
+      '32',
+      '-b:v',
+      '0',
+      '-threads',
+      '1',
+      '-an',
+      matchingFile,
+    );
+    await ffmpeg(
+      '-f',
+      'lavfi',
+      '-i',
+      'color=blue:size=320x180:rate=24',
+      '-t',
+      '12',
+      '-c:v',
+      'libx264',
+      '-threads',
+      '1',
+      '-pix_fmt',
+      'yuv420p',
+      other,
+    );
+    await ffmpeg('-i', file, '-t', '9', '-c', 'copy', cut);
+    await matchGuest.locator('#local-sync-input').setInputFiles(other);
+    await matchGuest
+      .locator('#cache-description')
+      .filter({ hasText: '画面与房间版本不一致' })
+      .waitFor();
+    await matchGuest.locator('#local-sync-input').setInputFiles(cut);
+    await matchGuest
+      .locator('#cache-description')
+      .filter({ hasText: '片长与房间版本不一致' })
+      .waitFor();
+  } else {
+    const freeBox = Buffer.from([0, 0, 0, 8, 102, 114, 101, 101]);
+    await matchGuest.locator('#local-sync-input').setInputFiles({
+      name: 'other.mp4',
+      mimeType: 'video/mp4',
+      buffer: Buffer.concat([original, freeBox]),
+    });
+    await matchGuest
+      .locator('#cache-description')
+      .filter({ hasText: '要求文件内容一致' })
+      .waitFor();
+  }
   await matchHost.locator('#member-count').filter({ hasText: '2' }).waitFor();
   assert.equal(await matchHost.locator('#cache-overlay').isVisible(), true);
   await matchGuest
     .locator('#local-sync-input')
-    .setInputFiles({ name: 'same-content.mp4', mimeType: 'video/mp4', buffer: original });
+    .setInputFiles(config.filmEditions ? matchingFile : file);
   await matchGuest.locator('#cache-overlay').waitFor({ state: 'hidden' });
+  await matchHost.locator('#cache-overlay').waitFor({ state: 'hidden' });
   await matchHost.locator('#play-button').click();
-  await Promise.all([playTime(matchHost, 0.4), playTime(matchGuest, 0.4)]);
+  await Promise.all([playTime(matchHost, 0.4), playTime(matchGuest, 0.4)]).catch(async (error) => {
+    const pages = await Promise.all(
+      [matchHost, matchGuest].map((page) =>
+        page.evaluate(() => {
+          const video = document.querySelector<HTMLVideoElement>('#video')!;
+          return {
+            time: video.currentTime,
+            duration: video.duration,
+            paused: video.paused,
+            frames: video.getVideoPlaybackQuality().totalVideoFrames,
+            state: document.querySelector('#local-sync-status')?.textContent,
+            toast: document.querySelector('#toast')?.textContent,
+          };
+        }),
+      ),
+    );
+    console.log(JSON.stringify(pages));
+    throw error;
+  });
   await matchHost.locator('#play-button').click();
   await matchGuest.waitForFunction(
     () => document.querySelector<HTMLVideoElement>('#video')!.paused,
@@ -163,6 +242,7 @@ try {
   console.log(
     JSON.stringify({
       sameFile: true,
+      differentEncodingAndResolution: config.filmEditions === true,
       rejectedDifferentContent: true,
       seekAndPauseSynced: true,
       networkMediaTransfers: unexpected.length,

@@ -20,6 +20,7 @@ export interface NativeCache {
   progress: number;
   bytes: number;
   fingerprint?: string;
+  filmEdition?: import('../shared/film-edition').FilmEdition;
   error?: string;
   jobId: string;
   entry?: string;

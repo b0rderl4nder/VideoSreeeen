@@ -26,7 +26,11 @@ import { CacheRecovery, PeerFileTransferError } from './cache-recovery';
 import type { FileRelayClient } from './file-relay';
 
 const PREFIX = 'videosreeeen-';
-export type MovieOriginal = { file: File; hashes: string[] };
+export type MovieOriginal = {
+  file: File;
+  hashes: string[];
+  filmEdition?: import('../shared/film-edition').FilmEdition;
+};
 export type PeerMovie = {
   size: number;
   fingerprint: string;
@@ -181,7 +185,8 @@ export class DeviceCache {
       if (peerMovie.localOnly && !original) throw new Error('请先选择与房间一致的本机影片');
       if (original) {
         this.servingOriginal = true;
-        if (original.file.size !== peerMovie.size) throw new Error('本地影片大小已变化');
+        if (!original.filmEdition && original.file.size !== peerMovie.size)
+          throw new Error('本地影片大小已变化');
         if (!peerMovie.localOnly)
           await this.peers.start(
             [{ name: plan.entry, size: peerMovie.size }],
@@ -200,8 +205,9 @@ export class DeviceCache {
           state: 'ready',
           jobId,
           progress: 1,
-          bytes: peerMovie.size,
+          bytes: original.file.size,
           fingerprint: peerMovie.fingerprint,
+          filmEdition: original.filmEdition,
           entry,
         });
         return;

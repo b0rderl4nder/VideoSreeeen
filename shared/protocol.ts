@@ -1,7 +1,12 @@
 import { z } from 'zod';
+import { FILM_SAMPLES, type FilmEdition } from './film-edition';
 
 import { PROTOCOL } from './invite';
 export { PROTOCOL, parseInvite } from './invite';
+const filmEditionSchema: z.ZodType<FilmEdition> = z.object({
+  duration: z.number().finite().positive().max(604800),
+  frames: z.array(z.string().regex(/^[0-9a-f]{34}$/)).length(FILM_SAMPLES),
+});
 const webUrl = z
   .string()
   .max(8192)
@@ -32,6 +37,7 @@ export const mediaSchema = z.object({
         .max(4 * 1024 ** 3),
       fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
       localOnly: z.literal(true).optional(),
+      edition: filmEditionSchema.optional(),
     })
     .optional(),
   broadcast: z
@@ -81,6 +87,7 @@ export interface Member {
   cachePartsSupported?: boolean;
   peerFileSupported?: boolean;
   localFilmSupported?: boolean;
+  filmEditionsSupported?: boolean;
   cacheWindowSupported?: boolean;
   playbackReady?: boolean;
 }
@@ -130,6 +137,7 @@ const capability = z.enum([
   'playback-ready-v1',
   'peer-file-v1',
   'local-film-v1',
+  'film-editions-v1',
 ]);
 const capabilities = z.array(capability).max(capability.options.length).optional();
 export const clientMessageSchema = z.discriminatedUnion('type', [
@@ -188,6 +196,7 @@ export const clientMessageSchema = z.discriminatedUnion('type', [
     epoch: z.number().int().nonnegative(),
     mediaId: id,
     state: z.enum(['downloading', 'ready', 'error', 'idle']),
+    filmEdition: filmEditionSchema.optional(),
     progress: z.number().finite().min(0).max(1),
     bytes: z.number().int().min(0).max(17179869184),
     peerBytes: z.number().int().nonnegative().max(17179869184).optional(),

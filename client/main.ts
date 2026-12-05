@@ -22,7 +22,9 @@ import { positionAt, reconcile } from '../shared/sync';
 import { DeviceCache, inspectMovieOriginal } from './cache';
 import { MAX_CACHE } from '../shared/cache-plan';
 import { BrowserDiskCache } from './disk-cache';
-import { RoomPeers } from './peers';
+import { RoomPeers, hexDigest } from './peers';
+import { inspectFilmEdition } from './film-edition';
+import { FILM_LENGTH_MARGIN, sameFilmEdition, type FilmEdition } from '../shared/film-edition';
 import { setupUpdates } from './updates';
 import { BroadcastPeers } from './broadcast';
 import { BroadcastRelayClient } from './broadcast-relay';
@@ -392,6 +394,7 @@ let broadcastMessage = '';
 let broadcastRelayEnabled = false;
 let peerMoviesEnabled = false;
 let localFilmEnabled = false;
+let filmEditionsEnabled = false;
 let fileRelayEnabled = false;
 let roomRouting = false;
 let serverConfigLoaded = false;
@@ -673,6 +676,7 @@ async function connect(kind: 'create' | 'join', reconnect = false) {
     mediaRelay = true;
     peerMoviesEnabled = false;
     localFilmEnabled = false;
+    filmEditionsEnabled = false;
     fileRelayEnabled = false;
     peers.setIceServers([], false);
     broadcastRelayEnabled = false;
@@ -689,6 +693,7 @@ async function connect(kind: 'create' | 'join', reconnect = false) {
         roomRouting = config.roomRouting === true;
         broadcastRelayEnabled = config.broadcastRelay === true;
         localFilmEnabled = config.localFilm === true && !!crypto.subtle;
+        filmEditionsEnabled = localFilmEnabled && config.filmEditions === true;
         fileRelayEnabled = config.fileRelay === true;
         peerMoviesEnabled =
           config.peerFile === true &&
@@ -739,6 +744,7 @@ async function connect(kind: 'create' | 'join', reconnect = false) {
                   'playback-ready-v1',
                   ...(peerMoviesEnabled ? ['peer-file-v1' as const] : []),
                   ...(localFilmEnabled ? ['local-film-v1' as const] : []),
+                  ...(filmEditionsEnabled ? ['film-editions-v1' as const] : []),
                   ...(cachePartsSupported
                     ? ['cache-parts-v1' as const, 'cache-window-v1' as const]
                     : []),
@@ -753,6 +759,7 @@ async function connect(kind: 'create' | 'join', reconnect = false) {
                   'playback-ready-v1',
                   ...(peerMoviesEnabled ? ['peer-file-v1' as const] : []),
                   ...(localFilmEnabled ? ['local-film-v1' as const] : []),
+                  ...(filmEditionsEnabled ? ['film-editions-v1' as const] : []),
                   ...(cachePartsSupported
                     ? ['cache-parts-v1' as const, 'cache-window-v1' as const]
                     : []),
@@ -1369,7 +1376,8 @@ function render() {
   $('retry-video').textContent = localRetry ? '正在重试…' : '重试本机视频';
   $('copy-playback-diagnostics').hidden = !localFailure;
 
-  const waitingForLocalMovie = !!media?.peerFile && loadedKind !== 'cache';
+  const waitingForLocalMovie =
+    !!media?.peerFile && (loadedKind !== 'cache' || (matching && !room?.cacheReady));
   $<HTMLButtonElement>('play-button').disabled =
     !room?.media || blocked || preview || waitingForLocalMovie;
   for (const id of ['play-button', 'position', 'seek', 'duration', 'rate'])
@@ -1427,7 +1435,7 @@ function render() {
   $('local-sync-status').textContent = !localFilmEnabled
     ? '此房间服务或浏览器暂不支持各自选片。'
     : matching && !room?.finished
-      ? `${media?.title} · ${myFile?.state === 'ready' ? (room?.cacheReady ? '已就绪，可以同步播放' : `等待成员核对影片 · ${room?.members.filter((member) => member.online && member.cache.state === 'ready').length} / ${room?.members.length} 人`) : myFile?.state === 'error' ? myFile.error : '请在本机选择同一份影片'}`
+      ? `${media?.title} · ${myFile?.state === 'ready' ? (room?.cacheReady ? '已就绪，可以同步播放' : `等待成员核对影片 · ${room?.members.filter((member) => member.online && member.cache.state === 'ready').length} / ${room?.members.length} 人`) : myFile?.state === 'error' ? myFile.error : media?.peerFile?.edition ? '请选择同一剪辑版本' : '旧房间需要同一份文件，可重新选定影片升级核对方式'}`
       : '先由一位成员选定房间影片。';
   $<HTMLButtonElement>('local-video-button').disabled =
     !joined || broadcastBusy || !!pendingBroadcastUrl;
@@ -1658,8 +1666,9 @@ function render() {
     $('cache-description').textContent = room?.finished
       ? '可以重新选片开始下一场。'
       : mine?.state === 'ready'
-        ? '等待其他成员核对同一份影片。'
-        : mine?.error || '选取同一份影片后才能同步播放。';
+        ? '等待其他成员核对影片版本。'
+        : mine?.error ||
+          (media?.peerFile?.edition ? '选取同一剪辑版本即可同步播放。' : '此房间按完整文件核对。');
     $('cache-stream').hidden = true;
     $('cache-button').textContent = cachePlaybackFailed ? '重试本机播放' : '选择本机影片';
     $<HTMLButtonElement>('cache-button').disabled =
@@ -2438,15 +2447,24 @@ async function selectMovieFile(localOnly: boolean, replace = false) {
     toast('影片大小须在 4 GiB 以内');
     return;
   }
-  if (!/\.mp4$/i.test(file.name)) {
+  if (!localOnly && !/\.mp4$/i.test(file.name)) {
     toast('请选择 H.264 / AAC MP4 影片');
     return;
   }
   const activeMatch =
     localOnly && !replace && !room.finished && room.media?.peerFile?.localOnly ? room.media : null;
+  const reference = activeMatch?.peerFile?.edition;
+  const useEdition = localOnly && (activeMatch ? !!reference : filmEditionsEnabled);
   if (
     !activeMatch &&
-    room.members.some((m) => !(localOnly ? m.localFilmSupported : m.peerFileSupported))
+    room.members.some(
+      (m) =>
+        !(useEdition
+          ? m.filmEditionsSupported
+          : localOnly
+            ? m.localFilmSupported
+            : m.peerFileSupported),
+    )
   ) {
     toast('请让所有成员刷新到支持此播放方式的版本');
     return;
@@ -2454,6 +2472,26 @@ async function selectMovieFile(localOnly: boolean, replace = false) {
   const code = room.code,
     revision = room.revision,
     epoch = room.epoch;
+  const mismatch = (note: string) => {
+    if (
+      activeMatch &&
+      connected &&
+      room?.code === code &&
+      room.epoch === epoch &&
+      room.media?.id === activeMatch.id &&
+      room.members.find((member) => member.id === memberId)?.cache.state !== 'ready'
+    )
+      send({
+        type: 'cache',
+        mediaId: activeMatch.id,
+        epoch,
+        state: 'error',
+        progress: 0,
+        bytes: 0,
+        error: note,
+      });
+    toast(note);
+  };
   const button = $(localOnly ? 'local-sync-button' : 'peer-movie-button');
   const preparation = new AbortController();
   preparingPeerMovie = preparation;
@@ -2463,6 +2501,7 @@ async function selectMovieFile(localOnly: boolean, replace = false) {
     const probe = document.createElement('video');
     const objectUrl = URL.createObjectURL(file);
     let duration: number;
+    let edition: FilmEdition | undefined;
     try {
       probe.muted = true;
       probe.preload = 'auto';
@@ -2473,13 +2512,32 @@ async function selectMovieFile(localOnly: boolean, replace = false) {
       );
       duration = probe.duration;
       if (!probe.videoWidth || !Number.isFinite(duration) || duration <= 0)
-        throw new Error('无法读取影片，请选择设备支持的 MP4 视频');
+        throw new Error('无法读取影片，请选择本机能播放的视频文件');
+      if (reference && Math.abs(duration - reference.duration) > FILM_LENGTH_MARGIN) {
+        mismatch('影片片长与房间版本不一致，请选择同一剪辑版本。');
+        return;
+      }
+      if (useEdition)
+        edition = await inspectFilmEdition(
+          probe,
+          AbortSignal.any([preparation.signal, AbortSignal.timeout(60000)]),
+          reference,
+        );
     } finally {
       probe.removeAttribute('src');
       probe.load();
       URL.revokeObjectURL(objectUrl);
     }
-    const original = await inspectMovieOriginal(file, preparation.signal, !localOnly);
+    const original = edition
+      ? {
+          file,
+          hashes: [],
+          filmEdition: edition,
+          fingerprint:
+            activeMatch?.peerFile?.fingerprint ??
+            (await hexDigest(new TextEncoder().encode(JSON.stringify(edition)))),
+        }
+      : await inspectMovieOriginal(file, preparation.signal, !localOnly);
     if (
       !connected ||
       room?.code !== code ||
@@ -2492,21 +2550,16 @@ async function selectMovieFile(localOnly: boolean, replace = false) {
     }
     if (activeMatch) {
       if (
-        activeMatch.peerFile!.size !== file.size ||
-        activeMatch.peerFile!.fingerprint !== original.fingerprint
+        reference
+          ? !edition || !sameFilmEdition(reference, edition)
+          : activeMatch.peerFile!.size !== file.size ||
+            activeMatch.peerFile!.fingerprint !== original.fingerprint
       ) {
-        const note = '所选文件与房间影片不一致，请选择同一份原片。';
-        if (room.members.find((member) => member.id === memberId)?.cache.state !== 'ready')
-          send({
-            type: 'cache',
-            mediaId: activeMatch.id,
-            epoch,
-            state: 'error',
-            progress: 0,
-            bytes: 0,
-            error: note,
-          });
-        toast(note);
+        mismatch(
+          reference
+            ? '影片画面与房间版本不一致，请选择同一剪辑版本。'
+            : '旧房间要求文件内容一致，重新选定房间影片可按剪辑核对。',
+        );
         return;
       }
       if (
@@ -2532,6 +2585,7 @@ async function selectMovieFile(localOnly: boolean, replace = false) {
           size: file.size,
           fingerprint: original.fingerprint,
           ...(localOnly ? { localOnly: true } : {}),
+          ...(edition ? { edition } : {}),
         },
       },
     });
@@ -2845,6 +2899,7 @@ function cacheProgress(event: NativeCache, force = false) {
         : {}),
       ...(event.parts ? { parts: event.parts } : {}),
       ...(event.fingerprint ? { fingerprint: event.fingerprint } : {}),
+      ...(event.filmEdition ? { filmEdition: event.filmEdition } : {}),
       ...(event.error ? { error: event.error } : {}),
     });
   }

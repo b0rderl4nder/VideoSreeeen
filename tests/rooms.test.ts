@@ -58,6 +58,51 @@ function fixture() {
   };
 }
 
+test('local film accepts a different file size for the same edition and rejects invalid frame proofs', () => {
+  const { rooms, room, first, second } = fixture();
+  first.filmEditionsSupported = second.filmEditionsSupported = true;
+  const edition = {
+    duration: 120,
+    frames: Array.from({ length: 12 }, () => '80' + 'a'.repeat(32)),
+  };
+  const fingerprint = 'c'.repeat(64);
+  rooms.act(room, first, {
+    type: 'media',
+    op: 'match',
+    base: room.revision,
+    media: {
+      url: 'https://videosreeeen.local/file/00000000-0000-4000-8000-000000000001',
+      title: 'Movie',
+      provider: 'local',
+      duration: edition.duration,
+      peerFile: { size: 300, fingerprint, localOnly: true, edition },
+    },
+  });
+  const ready = {
+    type: 'cache' as const,
+    state: 'ready' as const,
+    mediaId: room.media!.id,
+    epoch: room.epoch,
+    progress: 1,
+    bytes: 300,
+    fingerprint,
+    filmEdition: edition,
+  };
+  rooms.act(room, first, ready);
+  assert.throws(() => rooms.act(room, second, { ...ready, filmEdition: undefined }), /不一致/);
+  assert.throws(
+    () =>
+      rooms.act(room, second, {
+        ...ready,
+        filmEdition: { ...edition, frames: edition.frames.map(() => '80' + '5'.repeat(32)) },
+      }),
+    /不一致/,
+  );
+  assert.equal(rooms.cacheReady(room), false);
+  rooms.act(room, second, { ...ready, bytes: 180 });
+  assert.equal(rooms.cacheReady(room), true);
+});
+
 test('member file requires matching full caches, then survives provider disconnect and cleans up on end', () => {
   const { rooms, room, first, second, a, advance } = fixture();
   first.peerFileSupported = second.peerFileSupported = true;
