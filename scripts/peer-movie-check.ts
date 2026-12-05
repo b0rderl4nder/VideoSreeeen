@@ -100,26 +100,19 @@ try {
   await host.locator('#member-count').filter({ hasText: '2' }).waitFor();
   await choosePlayback(host, 'file');
   await host.locator('#peer-movie-input').setInputFiles(fixture);
-  await host.locator('#cache-title').filter({ hasText: '本机已准备好' }).waitFor();
+  await host.locator('#cache-title').filter({ hasText: '原片已就绪' }).waitFor();
+  assert.deepEqual(await cacheHashes(host), []);
   assert.equal(await host.locator('#cache-overlay').isVisible(), true);
   await host.locator('#cache-stream').click();
   await host.locator('#welcome').waitFor();
   await guest.locator('#welcome').waitFor();
-  await host.waitForFunction(async () => {
-    const root = await (
-      await navigator.storage.getDirectory()
-    ).getDirectoryHandle('videosreeeen-disk');
-    for await (const entry of (root as IterableDirectory).values())
-      if (entry.kind === 'directory') return false;
-    return true;
-  });
   await host.locator('#peer-movie-input').setInputFiles(fixture);
-  await host.locator('#cache-title').filter({ hasText: '本机已准备好' }).waitFor();
+  await host.locator('#cache-title').filter({ hasText: '原片已就绪' }).waitFor();
   await host.evaluate('window.__roomSocket.close()');
   await host.waitForFunction('window.__welcomes === 2');
-  await host.locator('#cache-title').filter({ hasText: '本机已准备好' }).waitFor();
+  await host.locator('#cache-title').filter({ hasText: '原片已就绪' }).waitFor();
   await guest.locator('#cache-button').click();
-  await guest.locator('#cache-title').filter({ hasText: '下载已暂停' }).waitFor({ timeout: 35000 });
+  await guest.locator('#cache-title').filter({ hasText: '下载已暂停' }).waitFor({ timeout: 45000 });
   assert.ok(
     parseFloat(await guest.locator('#cache-progress').evaluate((el) => el.style.width)) > 0,
   );
@@ -128,8 +121,9 @@ try {
   await guest.locator('#cache-button').click();
   for (const page of [host, guest]) {
     await page.locator('#cache-overlay').waitFor({ state: 'hidden', timeout: 45000 });
-    assert.deepEqual(await cacheHashes(page), [hash(original)]);
   }
+  assert.deepEqual(await cacheHashes(host), []);
+  assert.deepEqual(await cacheHashes(guest), [hash(original)]);
   const requestedOffsets = await guest.evaluate<number[]>('window.__offsets');
   assert.equal(requestedOffsets.filter((offset) => offset === requestedOffsets[0]).length, 1);
   assert.deepEqual(videoRequests, []);
@@ -164,6 +158,7 @@ try {
       resumedAfterBlockTimeout: true,
       senderReconnected: true,
       channelClosedBeforeRetry: closeChannel,
+      senderUsedOriginal: true,
     }),
   );
 } finally {
