@@ -170,7 +170,7 @@
 :root[data-theme='glitch'] .source-card {
   border-radius: 6px;
 }
-:root[data-theme='glitch'] .playback-tabs {
+:root[data-theme='glitch'] .playback-tabs:not(.local-film-tabs) {
   border: 0;
   border-right: 1px solid #a8bbd87d;
 }
@@ -224,6 +224,8 @@
     dialog label,
     .dialog-copy,
     .dialog-note,
+    .playback-copy,
+    .current-playback,
     .help-steps
   ) {
   color: #5d78a1;
@@ -333,7 +335,7 @@
   border-radius: 0;
 }
 @media (max-width: 850px) {
-  :root[data-theme='glitch'] .playback-tabs {
+  :root[data-theme='glitch'] .playback-tabs:not(.local-film-tabs) {
     border-right: 0;
   }
 }

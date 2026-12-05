@@ -266,6 +266,9 @@
 :root[data-theme='signal'] .playback-copy {
   color: var(--muted);
 }
+:root[data-theme='signal'] .local-film-panel .text-button:not(:hover) {
+  color: var(--muted);
+}
 :root[data-theme='signal'] .source-form input {
   background: #30203b;
   color: var(--text);
@@ -344,7 +347,8 @@
     .cache-field-note,
     .cache-summary-end,
     .cache-help,
-    .dialog-note
+    .dialog-note,
+    .current-playback
   ) {
   color: var(--muted);
 }

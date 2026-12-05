@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { createApp } from '../server/index';
-import { closeInvitation, waitForTheme } from './room-ui';
+import { choosePlayback, closeInvitation, waitForTheme } from './room-ui';
 
 const app = process.env.VS_PUBLIC_URL ? undefined : createApp();
 if (app) {
@@ -13,7 +13,7 @@ if (app) {
 const origin =
   process.env.VS_PUBLIC_URL || `http://127.0.0.1:${(app!.server.address() as any).port}`;
 const browser = await chromium.launch({
-  executablePath: 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  ...(process.platform === 'win32' && !process.env.CI ? { channel: 'msedge' } : {}),
   headless: true,
   args: ['--mute-audio', '--disable-extensions', '--js-flags=--max-old-space-size=96'],
   ...(process.env.VS_TEST_PROXY ? { proxy: { server: process.env.VS_TEST_PROXY } } : {}),
@@ -27,7 +27,11 @@ const proof: any = {
   realPhone: false,
 };
 try {
-  const context = await browser.newContext({ locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
+  const context = await browser.newContext({
+    locale: 'zh-CN',
+    timezoneId: 'Asia/Shanghai',
+    reducedMotion: 'reduce',
+  });
   const page = await context.newPage();
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
@@ -85,6 +89,58 @@ try {
         assert.equal(material.headerBlocks, 'rgba(0, 0, 0, 0)');
         assert.equal(material.brandPlate, 'none');
       }
+      await choosePlayback(page, 'file');
+      for (const mode of ['transfer', 'live', 'match']) {
+        await page.locator(`#local-mode-${mode}`).click();
+        await page.mouse.move(0, 0);
+        const styles = await page.evaluate((mode) => {
+          const parentTab = getComputedStyle(document.querySelector('#choose-file')!);
+          const tabs = [...document.querySelectorAll('.local-film-tabs button')];
+          return tabs.map((tab) => {
+            const style = getComputedStyle(tab);
+            return {
+              selected: tab.getAttribute('aria-selected') === 'true',
+              tabStop: (tab as HTMLButtonElement).tabIndex === 0,
+              expected: tab.id === `local-mode-${mode}`,
+              activeColor:
+                style.color === parentTab.color &&
+                style.backgroundColor === parentTab.backgroundColor,
+              subtitleColor: getComputedStyle(tab.querySelector('small')!).color,
+              labelColor: style.color,
+              colors: [
+                style.color,
+                style.backgroundColor,
+                parentTab.color,
+                parentTab.backgroundColor,
+              ],
+              panelVisible: document
+                .getElementById(tab.getAttribute('aria-controls')!)!
+                .checkVisibility(),
+            };
+          });
+        }, mode);
+        for (const style of styles) {
+          const label = `${theme} ${width}px ${mode}`;
+          assert.equal(style.selected, style.expected, label);
+          assert.equal(style.tabStop, style.expected, label);
+          assert.equal(style.panelVisible, style.expected, label);
+          assert.equal(style.activeColor, style.expected, `${label} ${style.colors.join(' / ')}`);
+          assert.equal(style.subtitleColor, style.labelColor, label);
+        }
+      }
+      const match = page.locator('#local-mode-match');
+      await match.press('ArrowLeft');
+      assert.equal(await page.locator('#local-mode-live').getAttribute('aria-selected'), 'true');
+      await page.locator('#local-mode-live').press('Home');
+      assert.equal(await match.getAttribute('aria-selected'), 'true');
+      assert.equal(await match.evaluate((tab) => tab === document.activeElement), true);
+      assert.equal(
+        await match.evaluate(
+          (tab) => tab.matches(':focus-visible') && getComputedStyle(tab).outlineStyle === 'solid',
+        ),
+        true,
+        `${theme} ${width}px tab keyboard focus`,
+      );
       const state = await page.evaluate(() => {
         const ids = [
           '.topbar',
@@ -99,6 +155,9 @@ try {
           '#choose-link',
           '#choose-screen',
           '#choose-file',
+          '#local-mode-match',
+          '#local-mode-transfer',
+          '#local-mode-live',
         ];
         const geometry = Object.fromEntries(
           ids.map((id) => {
@@ -149,6 +208,9 @@ try {
       if (width === 1440 || width === 390) {
         await page.evaluate(() => scrollTo(0, 0));
         await mkdir('.local/screenshots', { recursive: true });
+        await page.locator('#playback-picker').screenshot({
+          path: `.local/screenshots/local-films-${theme}-${width}.png`,
+        });
         await page.screenshot({
           path: `.local/screenshots/unified-${theme}-${width}.png`,
           fullPage: true,
