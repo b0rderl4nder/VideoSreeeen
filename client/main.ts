@@ -389,6 +389,8 @@ let nativeCapture = false,
 let broadcastMessage = '';
 let broadcastRelayEnabled = false;
 let peerMoviesEnabled = false;
+let roomRouting = false;
+let serverConfigLoaded = false;
 let selectedPeerMovie: { url: string; roomCode: string; file: File } | undefined;
 let preparingPeerMovie = false;
 let relayPlaybackUrl = '';
@@ -661,33 +663,39 @@ async function connect(kind: 'create' | 'join', reconnect = false) {
   playbackClock.reset();
   latencies.clear();
   connectionView(reconnect ? '正在重新连接' : '正在连接');
-  mediaRelay = true;
-  peerMoviesEnabled = false;
-  peers.setIceServers([], false);
-  broadcastRelayEnabled = false;
-  let roomRouting = false;
-  try {
-    const response = await fetch(activeServer + '/config', { signal: AbortSignal.timeout(8000) });
-    if (response.ok) {
-      const config = await response.json();
-      if (generation !== connectionGeneration) return;
-      mediaRelay = config.mediaRelay !== false;
-      roomRouting = config.roomRouting === true;
-      broadcastRelayEnabled = config.broadcastRelay === true;
-      peerMoviesEnabled =
-        config.peerFile === true &&
-        config.p2p === true &&
-        typeof RTCPeerConnection !== 'undefined' &&
-        (isNative || BrowserDiskCache.supported());
-      peers.setIceServers(
-        Array.isArray(config.iceServers) ? config.iceServers : [],
-        config.p2p === true,
-      );
-      broadcast.setIceServers(Array.isArray(config.iceServers) ? config.iceServers : []);
-    }
-  } catch {
-    if (generation !== connectionGeneration) return;
+  if (!reconnect) {
     mediaRelay = true;
+    peerMoviesEnabled = false;
+    peers.setIceServers([], false);
+    broadcastRelayEnabled = false;
+    roomRouting = false;
+    serverConfigLoaded = false;
+  }
+  if (!serverConfigLoaded) {
+    try {
+      const response = await fetch(activeServer + '/config', { signal: AbortSignal.timeout(8000) });
+      if (response.ok) {
+        const config = await response.json();
+        if (generation !== connectionGeneration) return;
+        mediaRelay = config.mediaRelay !== false;
+        roomRouting = config.roomRouting === true;
+        broadcastRelayEnabled = config.broadcastRelay === true;
+        peerMoviesEnabled =
+          config.peerFile === true &&
+          config.p2p === true &&
+          typeof RTCPeerConnection !== 'undefined' &&
+          (isNative || BrowserDiskCache.supported());
+        peers.setIceServers(
+          Array.isArray(config.iceServers) ? config.iceServers : [],
+          config.p2p === true,
+        );
+        broadcast.setIceServers(Array.isArray(config.iceServers) ? config.iceServers : []);
+        serverConfigLoaded = true;
+      }
+    } catch {
+      if (generation !== connectionGeneration) return;
+      mediaRelay = true;
+    }
   }
   if (generation !== connectionGeneration) return;
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -764,6 +772,7 @@ async function connect(kind: 'create' | 'join', reconnect = false) {
           adopt(message.room);
           if (message.room.finished && cacheContext) queueCacheCleanup(true);
           else if (lastCacheProgress) cacheProgress(lastCacheProgress, true);
+          if (reconnect && message.room.media?.peerFile && cache.waitingForPeer) cache.resume();
           closeDialog();
           connectionView('同步连接正常', true);
           resolve();
@@ -3201,8 +3210,21 @@ function startCache() {
     room.epoch === cacheContext.epoch
   ) {
     if (cache.retryPending) {
+      const job = cacheContext;
       void (async () => {
         if (!isNative) await authorizeCacheDirectory();
+        if (job !== cacheContext || !cache.retryPending) return;
+        if (
+          cache.waitingForPeer &&
+          !peers.hasAvailablePeer() &&
+          room?.members.some((m) => m.id !== memberId && m.online) &&
+          ws?.readyState === WebSocket.OPEN
+        ) {
+          // Re-authenticate this seat to rebuild its cache connections. The
+          // existing job and peer inventory are retained across reconnect.
+          ws.close();
+          return;
+        }
         cacheNote = '';
         cache.resume();
         render();

@@ -417,11 +417,13 @@ export class RoomPeers {
   async get(file: number, offset: number, wait = 0): Promise<Uint8Array | null> {
     if (!this.enabled) return null;
     const scope = this.scope,
-      until = Date.now() + wait;
+      until = Date.now() + wait,
+      attempted = new Set<Peer>(),
+      memberFile = !!this.room?.media?.peerFile;
     do {
       for (const p of this.peers.values()) {
         const hash = p.have.get(keyOf(file, offset));
-        if (!hash || p.pending || p.channel?.readyState !== 'open') continue;
+        if (!hash || attempted.has(p) || p.pending || p.channel?.readyState !== 'open') continue;
         const data = await new Promise<Uint8Array | null>((resolve) => {
           const id = crypto.randomUUID();
           const timer = setTimeout(() => this.resolve(p, null), 5000);
@@ -430,12 +432,20 @@ export class RoomPeers {
             this.resolve(p, null);
         });
         if (data) return data;
-        p.have.delete(keyOf(file, offset));
+        // A timeout does not revoke a verified block on the sender. Keep its
+        // announcement for the next member-file attempt, where no CDN exists.
+        if (memberFile) attempted.add(p);
+        else p.have.delete(keyOf(file, offset));
       }
       if (Date.now() >= until) break;
       await new Promise((r) => setTimeout(r, 80));
     } while (scope === this.scope);
     return null;
+  }
+  hasAvailablePeer() {
+    return [...this.peers.values()].some(
+      (p) => p.have.size > 0 && p.channel?.readyState === 'open',
+    );
   }
   distribution() {
     const ids = (
