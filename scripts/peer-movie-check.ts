@@ -15,7 +15,8 @@ const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('h
 const app = createApp();
 app.server.listen(0, '127.0.0.1');
 await once(app.server, 'listening');
-const origin = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+const origin =
+  process.env.VS_PUBLIC_URL || `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
 const browser = await chromium.launch({
   ...(process.platform === 'win32' ? { channel: 'msedge' } : {}),
   args: ['--mute-audio'],
@@ -46,6 +47,36 @@ const cacheHashes = (page: Page) =>
 try {
   const host = await browser.newPage();
   const guest = await browser.newPage();
+  const closeChannel = process.env.VS_TEST_PEER_CHANNEL_CLOSE === '1';
+  await host.addInitScript(`
+    window.__welcomes = 0;
+    WebSocket = new Proxy(WebSocket, { construct(target, args) {
+      const socket = Reflect.construct(target, args);
+      if (new URL(args[0], location.href).pathname === '/ws') {
+        window.__roomSocket = socket;
+        socket.addEventListener('message', (event) => {
+          if (JSON.parse(event.data).type === 'welcome') window.__welcomes++;
+        });
+      }
+      return socket;
+    }});
+  `);
+  await guest.addInitScript(`
+    const originalSend = RTCDataChannel.prototype.send;
+    window.__offsets = [];
+    window.__allowOtherBlocks = false;
+    RTCDataChannel.prototype.send = function (data) {
+      if (this.label === 'cache' && typeof data === 'string') {
+        const message = JSON.parse(data);
+        if (message.type === 'get') {
+          window.__cacheChannel = this;
+          window.__offsets.push(message.offset);
+          if (!window.__allowOtherBlocks && message.offset !== window.__offsets[0]) return;
+        }
+      }
+      return originalSend.call(this, data);
+    };
+  `);
   const videoRequests: string[] = [];
   for (const page of [host, guest]) {
     page.on('request', (request) => {
@@ -84,11 +115,23 @@ try {
   });
   await host.locator('#peer-movie-input').setInputFiles(fixture);
   await host.locator('#cache-title').filter({ hasText: '本机已准备好' }).waitFor();
+  await host.evaluate('window.__roomSocket.close()');
+  await host.waitForFunction('window.__welcomes === 2');
+  await host.locator('#cache-title').filter({ hasText: '本机已准备好' }).waitFor();
+  await guest.locator('#cache-button').click();
+  await guest.locator('#cache-title').filter({ hasText: '下载已暂停' }).waitFor({ timeout: 35000 });
+  assert.ok(
+    parseFloat(await guest.locator('#cache-progress').evaluate((el) => el.style.width)) > 0,
+  );
+  if (closeChannel) await guest.evaluate('window.__cacheChannel.close()');
+  await guest.evaluate('window.__allowOtherBlocks = true');
   await guest.locator('#cache-button').click();
   for (const page of [host, guest]) {
     await page.locator('#cache-overlay').waitFor({ state: 'hidden', timeout: 45000 });
     assert.deepEqual(await cacheHashes(page), [hash(original)]);
   }
+  const requestedOffsets = await guest.evaluate<number[]>('window.__offsets');
+  assert.equal(requestedOffsets.filter((offset) => offset === requestedOffsets[0]).length, 1);
   assert.deepEqual(videoRequests, []);
   await host.locator('#play-button').click();
   await guest.waitForFunction(() => {
@@ -118,6 +161,9 @@ try {
       cacheSha256: hash(original),
       hostLeft: true,
       cacheDeleted: true,
+      resumedAfterBlockTimeout: true,
+      senderReconnected: true,
+      channelClosedBeforeRetry: closeChannel,
     }),
   );
 } finally {

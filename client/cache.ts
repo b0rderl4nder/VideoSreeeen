@@ -22,7 +22,7 @@ import { cacheStream } from './cache-stream';
 import { mp4Bootstrap, partOffsets, type CacheParts } from '../shared/cache-parts';
 import { cacheTimeline, type CacheTimeline } from '../shared/cache-timeline';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { CacheRecovery, CacheTransferError } from './cache-recovery';
+import { CacheRecovery, PeerFileTransferError } from './cache-recovery';
 
 const PREFIX = 'videosreeeen-';
 export type PeerMovie = { size: number; fingerprint: string; file?: File };
@@ -58,6 +58,9 @@ export class DeviceCache {
   }
   get retryPending() {
     return this.recovery.waiting;
+  }
+  get waitingForPeer() {
+    return this.recovery.waitingForPeer;
   }
   resume() {
     return this.recovery.resume();
@@ -337,7 +340,7 @@ export class DeviceCache {
             : await this.recover(signal, async () => {
                 const data = await this.peers.get(file, block.offset, 5000);
                 if (!data)
-                  throw new CacheTransferError(
+                  throw new PeerFileTransferError(
                     '未收到影片分块，请确认提供者已开始缓存并保持在线，且成员之间可直连。',
                   );
                 return data;

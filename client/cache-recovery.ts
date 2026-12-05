@@ -1,5 +1,6 @@
 /** Transient transfer failures only; range/content validation stays fatal. */
 export class CacheTransferError extends Error {}
+export class PeerFileTransferError extends CacheTransferError {}
 
 export function cacheWait(ms: number, signal: AbortSignal) {
   signal.throwIfAborted();
@@ -18,12 +19,15 @@ export function cacheWait(ms: number, signal: AbortSignal) {
 
 /** One suspended operation keeps its caller's verified blocks and hash state. */
 export class CacheRecovery {
-  private retries = new Set<() => void>();
+  private retries = new Map<() => void, unknown>();
   get waiting() {
     return this.retries.size > 0;
   }
+  get waitingForPeer() {
+    return [...this.retries.values()].some((cause) => cause instanceof PeerFileTransferError);
+  }
   resume() {
-    const pending = [...this.retries];
+    const pending = [...this.retries.keys()];
     if (!pending.length) return false;
     this.retries.clear();
     for (const run of pending) run();
@@ -62,7 +66,9 @@ export class CacheRecovery {
                 : cause.name === 'NotAllowedError'
                   ? '缓存目录需要重新允许写入，已保留完成的缓存。'
                   : '缓存文件暂被占用，已保留完成的缓存；可稍后继续。'
-              : '下载暂时中断，已保留完成的缓存；网络恢复后可继续。';
+              : cause instanceof PeerFileTransferError
+                ? '暂未收到直连分块，已保留缓存。请确认至少一位已有所需分块的成员仍在线，再点继续。'
+                : '下载暂时中断，已保留完成的缓存；网络恢复后可继续。';
           await new Promise<void>((resolve, reject) => {
             const retry = () => {
               signal.removeEventListener('abort', abort);
@@ -72,7 +78,7 @@ export class CacheRecovery {
               this.retries.delete(retry);
               reject(signal.reason);
             };
-            this.retries.add(retry);
+            this.retries.set(retry, cause);
             signal.addEventListener('abort', abort, { once: true });
             paused(note);
           });
