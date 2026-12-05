@@ -48,6 +48,48 @@ try {
   const host = await browser.newPage();
   const guest = await browser.newPage();
   const closeChannel = process.env.VS_TEST_PEER_CHANNEL_CLOSE === '1';
+  const iceFixture = process.env.VS_TEST_PEER_ICE;
+  if (iceFixture) {
+    for (const page of [host, guest]) {
+      await page.addInitScript((mode) => {
+        const originalDescription = RTCPeerConnection.prototype.setRemoteDescription as (
+          this: RTCPeerConnection,
+          description: RTCSessionDescriptionInit,
+        ) => Promise<void>;
+        const originalCandidate = RTCPeerConnection.prototype.addIceCandidate as (
+          this: RTCPeerConnection,
+          candidate?: RTCIceCandidateInit | null,
+        ) => Promise<void>;
+        const generations = new WeakMap<RTCPeerConnection, Set<string>>();
+        RTCPeerConnection.prototype.setRemoteDescription = function (
+          this: RTCPeerConnection,
+          description: RTCSessionDescriptionInit,
+        ) {
+          const match = /^a=ice-ufrag:(.+)\r?$/m.exec(description.sdp ?? '');
+          const seen = generations.get(this) ?? new Set<string>();
+          if (match) seen.add(match[1]!);
+          generations.set(this, seen);
+          return originalDescription.call(this, {
+            ...description,
+            sdp:
+              mode === 'blocked' || seen.size <= 1
+                ? description.sdp?.replace(/^a=(?:candidate:.*|end-of-candidates)\r?\n/gm, '')
+                : description.sdp,
+          });
+        } as typeof RTCPeerConnection.prototype.setRemoteDescription;
+        RTCPeerConnection.prototype.addIceCandidate = function (
+          this: RTCPeerConnection,
+          candidate?: RTCIceCandidateInit | null,
+        ) {
+          if (mode === 'blocked' || (generations.get(this)?.size ?? 0) <= 1)
+            return Promise.reject(
+              new DOMException('Simulated expired candidate', 'OperationError'),
+            );
+          return originalCandidate.call(this, candidate);
+        } as typeof RTCPeerConnection.prototype.addIceCandidate;
+      }, iceFixture);
+    }
+  }
   await host.addInitScript(`
     window.__welcomes = 0;
     WebSocket = new Proxy(WebSocket, { construct(target, args) {
@@ -108,59 +150,75 @@ try {
   await guest.locator('#welcome').waitFor();
   await host.locator('#peer-movie-input').setInputFiles(fixture);
   await host.locator('#cache-title').filter({ hasText: '原片已就绪' }).waitFor();
-  await host.evaluate('window.__roomSocket.close()');
-  await host.waitForFunction('window.__welcomes === 2');
-  await host.locator('#cache-title').filter({ hasText: '原片已就绪' }).waitFor();
-  await guest.locator('#cache-button').click();
-  await guest.locator('#cache-title').filter({ hasText: '下载已暂停' }).waitFor({ timeout: 45000 });
-  assert.ok(
-    parseFloat(await guest.locator('#cache-progress').evaluate((el) => el.style.width)) > 0,
-  );
-  if (closeChannel) await guest.evaluate('window.__cacheChannel.close()');
-  await guest.evaluate('window.__allowOtherBlocks = true');
-  await guest.locator('#cache-button').click();
-  for (const page of [host, guest]) {
-    await page.locator('#cache-overlay').waitFor({ state: 'hidden', timeout: 45000 });
+  if (!iceFixture) {
+    await host.evaluate('window.__roomSocket.close()');
+    await host.waitForFunction('window.__welcomes === 2');
+    await host.locator('#cache-title').filter({ hasText: '原片已就绪' }).waitFor();
   }
-  assert.deepEqual(await cacheHashes(host), []);
-  assert.deepEqual(await cacheHashes(guest), [hash(original)]);
-  const requestedOffsets = await guest.evaluate<number[]>('window.__offsets');
-  assert.equal(requestedOffsets.filter((offset) => offset === requestedOffsets[0]).length, 1);
-  assert.deepEqual(videoRequests, []);
-  await host.locator('#play-button').click();
-  await guest.waitForFunction(() => {
-    const video = document.querySelector<HTMLVideoElement>('#video')!;
-    return !video.paused && video.videoWidth > 0 && video.currentTime > 0.3;
-  });
-  await host.locator('#leave-button').click();
-  const position = await guest
-    .locator('#video')
-    .evaluate((video: HTMLVideoElement) => video.currentTime);
-  await guest.waitForFunction((position) => {
-    const video = document.querySelector<HTMLVideoElement>('#video')!;
-    return !video.paused && video.currentTime > position + 0.5;
-  }, position);
-  const duration = await guest
-    .locator('#video')
-    .evaluate((video: HTMLVideoElement) => video.duration);
-  await guest.locator('#seek').fill(String(duration - 0.7));
-  await guest.locator('#seek').dispatchEvent('change');
-  await guest.locator('#cache-title').filter({ hasText: '缓存已清理' }).waitFor();
-  assert.deepEqual(await cacheHashes(guest), []);
-  assert.deepEqual(await cacheHashes(host), []);
-  assert.equal(hash(await readFile(fixture)), hash(original));
-  console.log(
-    JSON.stringify({
-      directBytes: original.length,
-      cacheSha256: hash(original),
-      hostLeft: true,
-      cacheDeleted: true,
-      resumedAfterBlockTimeout: true,
-      senderReconnected: true,
-      channelClosedBeforeRetry: closeChannel,
-      senderUsedOriginal: true,
-    }),
-  );
+  await guest.locator('#cache-button').click();
+  if (iceFixture === 'blocked') {
+    await guest
+      .locator('#cache-title')
+      .filter({ hasText: '未能建立成员直连' })
+      .waitFor({ timeout: 45000 });
+    assert.equal(await guest.locator('#cache-progress').evaluate((el) => el.style.width), '0%');
+    assert.deepEqual(videoRequests, []);
+    console.log(JSON.stringify({ directConnectionBlocked: true, receivedBytes: 0 }));
+  } else {
+    await guest
+      .locator('#cache-title')
+      .filter({ hasText: '下载已暂停' })
+      .waitFor({ timeout: 45000 });
+    assert.ok(
+      parseFloat(await guest.locator('#cache-progress').evaluate((el) => el.style.width)) > 0,
+    );
+    if (closeChannel) await guest.evaluate('window.__cacheChannel.close()');
+    await guest.evaluate('window.__allowOtherBlocks = true');
+    await guest.locator('#cache-button').click();
+    for (const page of [host, guest]) {
+      await page.locator('#cache-overlay').waitFor({ state: 'hidden', timeout: 45000 });
+    }
+    assert.deepEqual(await cacheHashes(host), []);
+    assert.deepEqual(await cacheHashes(guest), [hash(original)]);
+    const requestedOffsets = await guest.evaluate<number[]>('window.__offsets');
+    assert.equal(requestedOffsets.filter((offset) => offset === requestedOffsets[0]).length, 1);
+    assert.deepEqual(videoRequests, []);
+    await host.locator('#play-button').click();
+    await guest.waitForFunction(() => {
+      const video = document.querySelector<HTMLVideoElement>('#video')!;
+      return !video.paused && video.videoWidth > 0 && video.currentTime > 0.3;
+    });
+    await host.locator('#leave-button').click();
+    const position = await guest
+      .locator('#video')
+      .evaluate((video: HTMLVideoElement) => video.currentTime);
+    await guest.waitForFunction((position) => {
+      const video = document.querySelector<HTMLVideoElement>('#video')!;
+      return !video.paused && video.currentTime > position + 0.5;
+    }, position);
+    const duration = await guest
+      .locator('#video')
+      .evaluate((video: HTMLVideoElement) => video.duration);
+    await guest.locator('#seek').fill(String(duration - 0.7));
+    await guest.locator('#seek').dispatchEvent('change');
+    await guest.locator('#cache-title').filter({ hasText: '缓存已清理' }).waitFor();
+    assert.deepEqual(await cacheHashes(guest), []);
+    assert.deepEqual(await cacheHashes(host), []);
+    assert.equal(hash(await readFile(fixture)), hash(original));
+    console.log(
+      JSON.stringify({
+        directBytes: original.length,
+        cacheSha256: hash(original),
+        hostLeft: true,
+        cacheDeleted: true,
+        resumedAfterBlockTimeout: true,
+        senderReconnected: !iceFixture,
+        iceRestartRecovered: iceFixture === 'restart',
+        channelClosedBeforeRetry: closeChannel,
+        senderUsedOriginal: true,
+      }),
+    );
+  }
 } finally {
   await browser.close();
   await app.close();
