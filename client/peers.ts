@@ -43,6 +43,8 @@ interface Peer {
   uploads: number;
   sending: Promise<void>;
   advertising: Promise<void>;
+  iceRetries: number;
+  iceTimer?: ReturnType<typeof setTimeout>;
 }
 const keyOf = (file: number, offset: number) => `${file}:${offset}`;
 
@@ -90,20 +92,55 @@ export class RoomPeers {
         const peer = this.create(id);
         if (me < id) {
           this.attach(id, peer, peer.pc.createDataChannel('cache', { ordered: true }));
-          peer.signals = peer.pc
-            .createOffer()
-            .then(async (offer) => {
-              await peer.pc.setLocalDescription(offer);
-              this.signal(id, peer, { kind: 'description', type: 'offer', sdp: offer.sdp! });
-            })
-            .catch(() => this.dispose(peer));
+          this.offer(id, peer);
+          this.scheduleIceRetry(id, peer);
         }
       }
+  }
+  private offer(id: string, peer: Peer, restart = false) {
+    peer.signals = peer.signals
+      .then(async () => {
+        if (this.peers.get(id) !== peer) return;
+        if (restart && peer.pc.signalingState === 'have-local-offer') {
+          const sdp = peer.pc.localDescription?.sdp;
+          if (sdp) this.signal(id, peer, { kind: 'description', type: 'offer', sdp });
+          return;
+        }
+        if (restart && peer.pc.signalingState !== 'stable') return;
+        const offer = await peer.pc.createOffer(restart ? { iceRestart: true } : undefined);
+        if (this.peers.get(id) !== peer) return;
+        await peer.pc.setLocalDescription(offer);
+        this.signal(id, peer, { kind: 'description', type: 'offer', sdp: offer.sdp! });
+      })
+      .catch(() => this.dispose(peer));
+  }
+  private scheduleIceRetry(id: string, peer: Peer) {
+    if (
+      !this.room?.media?.peerFile ||
+      this.me >= id ||
+      peer.iceTimer ||
+      peer.iceRetries >= 2 ||
+      this.peers.get(id) !== peer ||
+      peer.pc.connectionState === 'closed'
+    )
+      return;
+    peer.iceTimer = setTimeout(() => {
+      peer.iceTimer = undefined;
+      if (this.peers.get(id) !== peer || peer.pc.connectionState === 'connected') return;
+      peer.iceRetries++;
+      this.offer(id, peer, true);
+      this.scheduleIceRetry(id, peer);
+    }, 6000);
   }
   private create(id: string) {
     const iceServers = this.room?.media?.peerFile
       ? this.configs.flatMap(({ urls }) => {
           const stun = (Array.isArray(urls) ? urls : [urls]).filter((url) => /^stuns?:/i.test(url));
+          if (
+            stun.includes('stun:stun.cloudflare.com:3478') &&
+            !stun.includes('stun:stun.cloudflare.com:443')
+          )
+            stun.push('stun:stun.cloudflare.com:443');
           return stun.length ? [{ urls: stun }] : [];
         })
       : this.configs;
@@ -117,6 +154,7 @@ export class RoomPeers {
       uploads: 0,
       sending: Promise.resolve(),
       advertising: Promise.resolve(),
+      iceRetries: 0,
     };
     this.peers.set(id, peer);
     pc.onicecandidate = (e) => {
@@ -133,9 +171,27 @@ export class RoomPeers {
       else e.channel.close();
     };
     pc.onconnectionstatechange = () => {
-      if (['closed', 'failed'].includes(pc.connectionState)) this.dispose(peer);
+      if (pc.connectionState === 'connected') {
+        clearTimeout(peer.iceTimer);
+        peer.iceTimer = undefined;
+        peer.iceRetries = 0;
+      } else if (
+        this.room?.media?.peerFile &&
+        ['failed', 'disconnected'].includes(pc.connectionState)
+      ) {
+        this.scheduleIceRetry(id, peer);
+      } else if (['closed', 'failed'].includes(pc.connectionState)) this.dispose(peer);
     };
     return peer;
+  }
+  private async addCandidate(peer: Peer, candidate: RTCIceCandidateInit) {
+    try {
+      await peer.pc.addIceCandidate(candidate);
+    } catch (cause) {
+      // An invalid candidate or one from an old ICE generation does not
+      // invalidate the other candidates in this member-file connection.
+      if (!this.room?.media?.peerFile) throw cause;
+    }
   }
   private signal(to: string, peer: Peer, data: Extract<ClientMessage, { type: 'signal' }>['data']) {
     if (this.room?.media && this.scope && this.peers.get(to) === peer)
@@ -160,7 +216,7 @@ export class RoomPeers {
         if (d.kind === 'candidate') {
           if (this.room?.media?.peerFile && /\btyp relay\b/.test(d.candidate)) return;
           const c = { candidate: d.candidate, sdpMid: d.sdpMid, sdpMLineIndex: d.sdpMLineIndex };
-          if (peer.pc.remoteDescription) await peer.pc.addIceCandidate(c);
+          if (peer.pc.remoteDescription) await this.addCandidate(peer, c);
           else if (peer.candidates.length < 64) peer.candidates.push(c);
         } else {
           if ((d.type === 'offer') !== this.me > message.from) return;
@@ -168,7 +224,7 @@ export class RoomPeers {
             ? d.sdp.replace(/^a=candidate:.*\btyp relay\b[^\r\n]*\r?\n/gm, '')
             : d.sdp;
           await peer.pc.setRemoteDescription({ type: d.type, sdp });
-          for (const c of peer.candidates.splice(0)) await peer.pc.addIceCandidate(c);
+          for (const c of peer.candidates.splice(0)) await this.addCandidate(peer, c);
           if (d.type === 'offer') {
             const answer = await peer.pc.createAnswer();
             await peer.pc.setLocalDescription(answer);
@@ -493,6 +549,8 @@ export class RoomPeers {
     this.planKey = '';
   }
   private dispose(p: Peer) {
+    clearTimeout(p.iceTimer);
+    p.iceTimer = undefined;
     this.resolve(p, null);
     p.channel?.close();
     p.pc.close();
