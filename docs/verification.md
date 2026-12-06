@@ -145,3 +145,4 @@
 可重复检查入口：`test:onboarding`、`test:ui`、`test:worker`、`test:p2p`、`test:broadcast`、`test:site-broadcast`、`scripts/package-check.ts`、`scripts/update-check.ts`。结构化原始证据保存在维护机器的忽略目录 `.local/`；历史记录见 [0.3.1](verification-0.3.1.md)。
 
 2026-10-28 B 站改为独立浏览器扩展取源，已移除游客低画质与扫码登录流程；实现、测试、产物、部署和真实播放分别见 [扩展取源验证](verification-browser-extension.md)。此前 B 站客户端与游客记录仅为历史版本证据，不再是当前使用说明。
+2026-12-06 嘀哩嘀哩飞飞线路通过独立 Edge 双端实播。浏览器各自请求原站 HLS 分片，解码 1920×1080 画面及音轨，验证同步播放、暂停、拖动、倍速与第 8 集切换第 9 集。识别失败、首帧失败及取消均保留当前影片。手机原生或 Safari 未实播。

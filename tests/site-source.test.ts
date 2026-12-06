@@ -11,9 +11,64 @@ import {
   RoomSources,
 } from '../server/site-source';
 import { publicTarget } from '../server/media';
+import { describeUrl } from '../shared/sites';
+import { nextEpisode } from '../shared/episodes';
 
 const page = 'https://www.mgnacg.com/bangumi/193-3-17/';
 const source = 'https://r2.jzacg.com/example/episode.mp4?Authorization=public-fixture-token';
+
+test('嘀哩嘀哩只识别同剧集的公开飞飞 HLS，下一集保留番剧和线路', async () => {
+  const base = 'https://dilidili51.com/index.php/vod/play/id/161386/sid/2/nid/';
+  const page = base + '9.html';
+  assert.equal(describeUrl(page + '?ref=share#player').url, page);
+  assert.equal(allowedSiteMetadata(page), true);
+  assert.equal(allowedSiteMetadata(page.replace('dilidili51.com', 'dilidili51.com.test')), false);
+  const rooms = new Rooms();
+  const { room, seat } = rooms.create('test', { readyState: 1, send() {}, close() {} } as any);
+  const player = {
+    flag: 'play',
+    id: 161386,
+    sid: 2,
+    nid: 9,
+    points: 0,
+    trysee: 0,
+    from: 'ffm3u8',
+    encrypt: 0,
+    url: 'https://svip.feifei-play.com/20261206/123_abcd/index.m3u8',
+    vod_data: { vod_name: '样片' },
+  };
+  async function resolve(overrides = {}) {
+    const sources = new RoomSources(rooms, async (url) => {
+      assert.equal(url, page);
+      return new Response(
+        ' '.repeat(1280 * 1024) + 'player_aaaa=' + JSON.stringify({ ...player, ...overrides }),
+      );
+    });
+    return sources.handle(
+      new Request(`https://test/resolve-source/${room.code}`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + seat.resume, 'X-Member-Id': seat.id },
+        body: JSON.stringify({ url: page }),
+      }),
+    );
+  }
+  const result = await resolve();
+  assert.equal(result.status, 200);
+  assert.deepEqual((await result.json()).media.source, { kind: 'hls', video: player.url });
+  assert.equal(room.media, null);
+  for (const overrides of [
+    { points: 1 },
+    { trysee: 30 },
+    { sid: 1 },
+    { nid: 8 },
+    { encrypt: 1 },
+    { url: 'https://127.0.0.1/index.m3u8' },
+  ])
+    assert.equal((await resolve(overrides)).status, 422);
+  assert.equal(nextEpisode(base + '8.html', page)?.url, page);
+  assert.equal(nextEpisode(base + '7.html', page), null);
+  assert.equal(nextEpisode(base + '8.html', page.replace('/sid/2/', '/sid/1/')), null);
+});
 test('蜜柑公开播放器元数据识别保留原站签发地址，不执行脚本或转发视频', async () => {
   const fixture = metadataFixture(await playerFixture());
   const media = await resolveMgnPage(

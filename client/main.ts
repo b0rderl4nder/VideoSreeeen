@@ -89,7 +89,7 @@ const playbackPicker = new PlaybackPicker((choice) => {
 });
 $('link-capability').textContent = isNative
   ? '每人独立加载视频，只同步进度，画质不经转码。支持视频直链和客户端内的原站播放器；原站需要各自登录。'
-  : '各自加载，同步进度。支持视频直链与稀饭 xfy2 / AL / xfxf1；B 站由房主浏览器的视频源助手取源，观众无需安装。蜜柑为实验支持。';
+  : '各自加载，同步进度。支持视频直链与稀饭 xfy2 / AL / xfxf1；B 站由房主浏览器的视频源助手取源，观众无需安装。嘀哩嘀哩支持飞飞线路；蜜柑为实验支持。';
 $('cache-options')
   .querySelector('.cache-panel')!
   .insertAdjacentHTML(
@@ -159,8 +159,7 @@ const cachePartsSupported =
 if (!cachePartsSupported)
   for (const option of Array.from($<HTMLSelectElement>('cache-parts').options))
     option.disabled = option.value !== '1';
-if (!isNative)
-  $<HTMLInputElement>('source-url').placeholder = '粘贴 B 站、稀饭、蜜柑页面或视频直链';
+if (!isNative) $<HTMLInputElement>('source-url').placeholder = '粘贴视频网站播放页或视频直链';
 $('site-source-options').hidden = !isNative;
 if (isNative) {
   $('site-source-options').insertAdjacentHTML(
@@ -1327,7 +1326,9 @@ function render() {
   $('active-source').hidden = !media;
   const nextButton = $<HTMLButtonElement>('next-episode');
   nextButton.hidden =
-    !media || !!media.broadcast || !['bilibili', 'xifan', 'mgn'].includes(media.provider);
+    !media ||
+    !!media.broadcast ||
+    !['bilibili', 'xifan', 'mgn', 'dilidili'].includes(media.provider);
   nextButton.disabled = !connected || pendingControl || nextBusy;
   nextButton.textContent = nextBusy
     ? '正在切换…'
@@ -1471,6 +1472,7 @@ function render() {
         bilibili: '哔哩哔哩',
         xifan: '喜番',
         mgn: '蜜柑',
+        dilidili: '嘀哩嘀哩',
         direct: '视频直链',
         other: '其他网站',
         local: '本地视频',
@@ -1918,9 +1920,13 @@ function queueCacheCleanup(finished = false) {
     });
   void clearing.catch(error);
 }
+function usesDirectMedia(media: MediaInput | null | undefined) {
+  return !mediaRelay || !!media?.source?.bilibiliDirect || media?.provider === 'dilidili';
+}
 function mediaPath(slot: string) {
-  if ((!mediaRelay || room?.media?.source?.bilibiliDirect) && room?.media?.source)
-    return slot === 'audio' ? room.media.source.audio! : room.media.source.video;
+  const media = room?.media;
+  if (media?.source && usesDirectMedia(media))
+    return slot === 'audio' ? media.source.audio! : media.source.video;
   return `${activeServer}/media/${room!.code}/${room!.mediaToken}/${slot}`;
 }
 async function retryLocalVideo() {
@@ -1946,7 +1952,7 @@ async function retryLocalVideo() {
     room?.media?.id === media.id &&
     room.epoch === epoch &&
     room.mode === 'stream';
-  const direct = !mediaRelay || !!media.source.bilibiliDirect;
+  const direct = usesDirectMedia(media);
   const timeout = setTimeout(
     () => request.abort(new DOMException('视频加载超时', 'TimeoutError')),
     20000,
@@ -1957,7 +1963,9 @@ async function retryLocalVideo() {
     // and the authoritative timeline remain unchanged; no room command is sent.
     const resolved =
       direct &&
-      (media.provider === 'xifan' || (media.provider === 'bilibili' && media.sharedBy === memberId))
+      (media.provider === 'xifan' ||
+        media.provider === 'dilidili' ||
+        (media.provider === 'bilibili' && media.sharedBy === memberId))
         ? await fetchResolvedSite(media, request.signal)
         : media;
     if (!current()) return;
@@ -2110,7 +2118,12 @@ async function loadStream(media: NonNullable<Snapshot['media']>) {
     }
     return;
   }
-  if (isNative && media.provider !== 'direct' && !media.source?.bilibiliDirect) {
+  if (
+    isNative &&
+    media.provider !== 'direct' &&
+    !media.source?.bilibiliDirect &&
+    !(media.provider === 'dilidili' && media.source)
+  ) {
     const alreadyOpen = siteOpen;
     video.hidden = true;
     siteOpen = true;
@@ -2981,9 +2994,9 @@ $('copy-video-diagnostics').onclick = () => {
               : loadedKind === 'cache'
                 ? 'cache'
                 : video.getAttribute('src')
-                  ? mediaRelay
-                    ? 'proxy'
-                    : 'direct'
+                  ? usesDirectMedia(room?.media)
+                    ? 'direct'
+                    : 'proxy'
                   : 'none',
           ...sourceDiagnostics(video, audio),
           sound: {
@@ -3126,16 +3139,21 @@ $('feedback-link').onclick = () =>
 $('invite-button').onclick = () => {
   void invite();
 };
+function needsSiteResolution(media: MediaInput) {
+  return (
+    !media.source &&
+    (media.provider === 'dilidili' ||
+      (media.provider === 'bilibili' && !useNativeSite()) ||
+      (!isNative && ['mgn', 'xifan'].includes(media.provider)))
+  );
+}
 $('source-form').onsubmit = (event) => {
   event.preventDefault();
   cancelSourceResolution();
   nextAutoplay = null;
   try {
     const media = describeUrl($<HTMLInputElement>('source-url').value);
-    if (
-      (media.provider === 'bilibili' && !media.source && !useNativeSite()) ||
-      (!isNative && !media.source && ['mgn', 'xifan'].includes(media.provider))
-    ) {
+    if (needsSiteResolution(media)) {
       void resolveSiteSource(media);
       return;
     }
@@ -3204,11 +3222,7 @@ $('next-episode').onclick = () => {
     const autoplay = !room.playback.paused;
     $<HTMLInputElement>('source-url').value = next.url;
     playbackPicker.select('link');
-    if (
-      (media.provider === 'bilibili' && !media.source && !useNativeSite()) ||
-      (!isNative && !media.source && ['mgn', 'xifan'].includes(media.provider))
-    )
-      await resolveSiteSource(media, autoplay, next.title);
+    if (needsSiteResolution(media)) await resolveSiteSource(media, autoplay, next.title);
     else if (isNative || media.source) {
       nextAutoplay = autoplay ? { code: room.code, url: media.url } : null;
       operation({ type: 'media', media });

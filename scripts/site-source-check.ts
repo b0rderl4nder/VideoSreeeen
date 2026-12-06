@@ -14,9 +14,10 @@ import {
 
 const site = process.argv[2] || 'https://www.mgnacg.com/bangumi/193-3-17/';
 const xifan = new URL(site).hostname === 'next.xifanacg.com';
+const dilidili = new URL(site).hostname === 'dilidili51.com';
 const bilibili = new URL(site).hostname === 'www.bilibili.com';
 assert.ok(!bilibili, 'Use test:extension for Bilibili browser source verification');
-const provider = xifan ? 'xifan' : bilibili ? 'bilibili' : 'mgn';
+const provider = xifan ? 'xifan' : bilibili ? 'bilibili' : dilidili ? 'dilidili' : 'mgn';
 const sourceCode = new URL(site).searchParams.get('source');
 const xifanSourceId = new Map([
   ['AL', 1],
@@ -27,7 +28,9 @@ const expectedCdn = xifan
   ? sourceCode === 'xfxf1'
     ? 'apn.moedot.net'
     : 'play.xfvod.pro'
-  : 'r2.jzacg.com';
+  : dilidili
+    ? 'svip.feifei-play.com'
+    : 'r2.jzacg.com';
 if (xifan) assert.ok(xifanSourceId, 'The test needs an observed original-site source ID');
 const directMedia = process.env.VS_TEST_DIRECT_MEDIA === '1';
 const sourceDelayMs = Number(process.env.VS_TEST_SOURCE_DELAY_MS || 0);
@@ -65,7 +68,7 @@ const proof: Record<string, any> = {
   page: site,
   realSite: true,
   screenCapture: false,
-  sourceHttpProxy: !!app && !directMedia,
+  sourceHttpProxy: !!app && !directMedia && !dilidili,
   localConfigUsesDirectCdn: !!app && directMedia,
   network: process.env.VS_TEST_PROXY ? 'explicit-test-proxy' : 'system-default',
   isolatedViewerStorage: true,
@@ -104,11 +107,16 @@ try {
   proof.timeline = timeline;
   for (const page of [host, guest]) {
     page.on('response', (response) => {
-      if (response.request().resourceType() !== 'media' || mediaResponses.length >= 40) return;
+      const cdn = new URL(response.url()).host;
+      if (
+        (response.request().resourceType() !== 'media' && !(dilidili && cdn === expectedCdn)) ||
+        mediaResponses.length >= 40
+      )
+        return;
       const headers = response.headers();
       mediaResponses.push({
         client: page === host ? 'host' : 'guest',
-        host: new URL(response.url()).host,
+        host: cdn,
         status: response.status(),
         fromServiceWorker: response.fromServiceWorker(),
         range: response.request().headers().range,
@@ -429,11 +437,22 @@ try {
     else assert.equal(player.width, 1920);
     assert.equal(player.stream, false);
     assert.ok(player.audioBytes > 0);
-    if (process.env.VS_PUBLIC_URL || directMedia) {
+    if (!dilidili && (process.env.VS_PUBLIC_URL || directMedia)) {
       if (bilibili) assert.match(player.host, /^[a-z0-9-]+\.bilivideo\.com$/);
       else assert.equal(player.host, expectedCdn);
     }
   }
+  if (dilidili)
+    for (const client of ['host', 'guest'])
+      assert.ok(
+        mediaResponses.some(
+          (response) =>
+            response.client === client &&
+            response.host === expectedCdn &&
+            response.status === 200 &&
+            response.contentType === 'video/mp2t',
+        ),
+      );
   await mkdir('.local/screenshots', { recursive: true });
   if (desktop)
     await desktop.evaluate(({ BrowserWindow }) => {

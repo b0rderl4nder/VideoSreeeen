@@ -123,7 +123,8 @@ export async function resolveXifanPage(
 
 /** Verify actual first-frame loading on this network before replacing a movie. */
 export async function checkResolvedVideo(media: MediaInput, signal: AbortSignal) {
-  if (!media.source || !['file', 'dash'].includes(media.source.kind)) return;
+  if (!media.source) return;
+  const Hls = media.source.kind === 'hls' ? (await import('hls.js')).default : null;
   await preparePublicVideo(media.source.video, signal);
   const video = document.createElement('video');
   video.muted = true;
@@ -136,6 +137,7 @@ export async function checkResolvedVideo(media: MediaInput, signal: AbortSignal)
   }
   const cleanup = new AbortController();
   const loading = AbortSignal.any([signal, cleanup.signal]);
+  const hls = Hls?.isSupported() ? new Hls({ enableWorker: false }) : null;
   try {
     const load = (element: HTMLMediaElement, src: string) =>
       new Promise<void>((resolve, reject) => {
@@ -162,8 +164,16 @@ export async function checkResolvedVideo(media: MediaInput, signal: AbortSignal)
           done(loading.reason);
           return;
         }
-        element.src = src;
-        element.load();
+        if (element === video && Hls && hls) {
+          hls.on(Hls.Events.ERROR, (_event, data) => {
+            if (data.fatal) element.onerror?.(new Event('error'));
+          });
+          hls.loadSource(src);
+          hls.attachMedia(video);
+        } else {
+          element.src = src;
+          element.load();
+        }
       });
     await Promise.all([
       load(video, media.source.video),
@@ -171,6 +181,7 @@ export async function checkResolvedVideo(media: MediaInput, signal: AbortSignal)
     ]);
   } finally {
     cleanup.abort(new DOMException('首帧检查已结束', 'AbortError'));
+    hls?.destroy();
     for (const element of [video, audio])
       if (element) {
         element.onloadeddata = null;
