@@ -1,3 +1,5 @@
+import { DILIDILI_ORIGIN, dilidiliEpisode } from './sites';
+
 export interface Episode {
   url: string;
   title: string;
@@ -37,6 +39,17 @@ export function nextEpisode(current: string, candidate: unknown, title = '下一
         a[1] === b[1] &&
         a[2] === b[2] &&
         Number(b[3]) > Number(a[3]) &&
+        !to.search
+      );
+    } else if (from.origin === DILIDILI_ORIGIN) {
+      const a = dilidiliEpisode(from);
+      const b = dilidiliEpisode(to);
+      valid = !!(
+        a &&
+        b &&
+        a[1] === b[1] &&
+        a[2] === b[2] &&
+        Number(b[3]) === Number(a[3]) + 1 &&
         !to.search
       );
     } else if (from.hostname === 'www.bilibili.com') {

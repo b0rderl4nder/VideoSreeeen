@@ -26,7 +26,7 @@ export type Source = z.infer<typeof sourceSchema>;
 export const mediaSchema = z.object({
   url: webUrl,
   title: z.string().trim().min(1).max(200),
-  provider: z.enum(['bilibili', 'xifan', 'mgn', 'direct', 'other', 'local']),
+  provider: z.enum(['bilibili', 'xifan', 'mgn', 'dilidili', 'direct', 'other', 'local']),
   source: sourceSchema.optional(),
   peerFile: z
     .object({

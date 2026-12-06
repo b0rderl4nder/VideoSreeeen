@@ -2,11 +2,13 @@ import { createHash } from 'node:crypto';
 import type { MediaInput } from '../shared/protocol';
 import type { Rooms } from './rooms';
 import { nextEpisode, pageString } from '../shared/episodes';
+import { DILIDILI_ORIGIN, dilidiliEpisode } from '../shared/sites';
 class SiteSourceError extends Error {}
 
 type TextFetch = (url: string, signal: AbortSignal) => Promise<Response>;
 const PAGE = /^\/bangumi\/(\d+)-(\d+)-(\d+)\/$/;
 const PARSER = 'https://play.mknacg.top:8585/cloudplay/ccxl.php';
+const DILIDILI_PAGE_LIMIT = 2 * 1024 * 1024;
 export const SITE_METADATA_HEADERS = {
   'User-Agent': 'Mozilla/5.0 VideoSreeeen/0.4',
   Accept: 'text/html,application/javascript;q=0.9,*/*;q=0.1',
@@ -27,6 +29,7 @@ export function mgnPage(raw: string) {
 export function allowedSiteMetadata(raw: string) {
   const url = new URL(raw);
   return (
+    (!!dilidiliEpisode(url) && !url.search && !url.hash) ||
     (!url.username &&
       !url.password &&
       url.protocol === 'https:' &&
@@ -231,6 +234,54 @@ export async function resolveMgnPage(
   };
 }
 
+export async function resolveDilidiliPage(
+  page: URL,
+  fetchText: TextFetch,
+  signal: AbortSignal,
+): Promise<MediaInput> {
+  const episode = dilidiliEpisode(page);
+  if (!episode || !allowedSiteMetadata(page.href))
+    throw new SiteSourceError('请粘贴嘀哩嘀哩的 HTTPS 剧集播放页链接');
+  const response = await fetchText(page.href, signal);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new SiteSourceError(`房间服务读取原站播放页失败（HTTP ${response.status}），请稍后重试`);
+  }
+  const player = assignedJson(
+    await smallText(response.body, DILIDILI_PAGE_LIMIT, signal),
+    'player_aaaa',
+  );
+  if (
+    player.flag !== 'play' ||
+    player.points !== 0 ||
+    player.trysee !== 0 ||
+    String(player.id) !== episode[1] ||
+    String(player.sid) !== episode[2] ||
+    String(player.nid) !== episode[3]
+  )
+    throw new SiteSourceError('此页面的播放权限或配置需要在原站处理');
+  const video =
+    typeof player.url === 'string' && player.url.length <= 4096 ? URL.parse(player.url) : null;
+  if (
+    player.from !== 'ffm3u8' ||
+    player.encrypt !== 0 ||
+    !video ||
+    video.origin !== 'https://svip.feifei-play.com' ||
+    video.username ||
+    video.password ||
+    video.hash ||
+    !/^\/\d{8}\/\d+_[a-f0-9]+\/index\.m3u8$/.test(video.pathname)
+  )
+    throw new SiteSourceError('当前仅适配嘀哩嘀哩的飞飞 HLS 线路；可在原站切换线路或使用共享画面');
+  const name = typeof player.vod_data?.vod_name === 'string' ? player.vod_data.vod_name.trim() : '';
+  return {
+    url: page.href,
+    provider: 'dilidili',
+    title: `${name.slice(0, 166) || '嘀哩嘀哩'} · 第 ${episode[3]} 集`,
+    source: { kind: 'hls', video: video.href },
+  };
+}
+
 export class RoomSources {
   private busy = new Set<string>();
   private attempts = new Map<string, number>();
@@ -264,7 +315,11 @@ export class RoomSources {
         return reply({ error: '请稍候再重试识别' }, 429);
       if (body.action === 'next') {
         const page = new URL(body.url);
-        if (!allowedSiteMetadata(page.href) || !/\/(anime|bangumi|video)\//.test(page.pathname))
+        const dilidili = !!dilidiliEpisode(page);
+        if (
+          !allowedSiteMetadata(page.href) ||
+          (!dilidili && !/\/(anime|bangumi|video)\//.test(page.pathname))
+        )
           throw new SiteSourceError('此视频没有可识别的剧集列表');
         this.attempts.set(identity, Date.now());
         if (this.attempts.size > 256) this.attempts.delete(this.attempts.keys().next().value!);
@@ -275,16 +330,19 @@ export class RoomSources {
         }
         const next = readNextEpisode(
           page.href,
-          await smallText(response.body, 1024 * 1024, signal),
+          await smallText(response.body, dilidili ? DILIDILI_PAGE_LIMIT : 1024 * 1024, signal),
         );
         if (!this.rooms.memberAccess(code, member, secret))
           return reply({ error: '已离开房间' }, 401);
         return reply({ next });
       }
-      const url = mgnPage(body.url);
+      const url = new URL(body.url);
       this.attempts.set(identity, Date.now());
       if (this.attempts.size > 256) this.attempts.delete(this.attempts.keys().next().value!);
-      const media = await resolveMgnPage(url.href, this.fetchText, signal);
+      const media =
+        url.origin === DILIDILI_ORIGIN
+          ? await resolveDilidiliPage(url, this.fetchText, signal)
+          : await resolveMgnPage(url.href, this.fetchText, signal);
       if (!this.rooms.memberAccess(code, member, secret))
         return reply({ error: '已离开房间，识别结果未使用' }, 401);
       return reply({ media });
