@@ -1,4 +1,5 @@
 import type Hls from 'hls.js';
+import type { ErrorData as HlsError } from 'hls.js';
 import './themes/classic/base.css';
 import { setupAppearance } from './appearance';
 import { icon } from './icons';
@@ -423,6 +424,9 @@ let hls: Hls | null = null,
   siteOpen = false,
   pendingControl = false,
   playerGeneration = 0;
+let hlsIssue: { type: HlsError['type']; detail: HlsError['details']; status?: number } | null =
+  null;
+const HLS_START_TIMEOUT_MS = 20000;
 const siteActions = new SiteActions();
 let nativeBusy = false,
   siteSample: Sample | null = null,
@@ -1842,6 +1846,7 @@ async function clearPlayback(keepSite = false, keepPreview = false) {
   localRetry?.abort();
   localRetry = null;
   sourceTimedOut = false;
+  hlsIssue = null;
   playbackHealth.reset();
   window.__VS_Danmaku.clear();
   if (isNative && siteOpen)
@@ -1979,8 +1984,12 @@ async function retryLocalVideo() {
       throw new Error('本机视频连接未能就绪');
     if (!current()) return;
     render();
+    const ready =
+      media.source.kind === 'hls' && playerStartup
+        ? waitForFirstVideoFrame(video, AbortSignal.any([request.signal, playerStartup.signal]))
+        : waitForPlayable(video, request.signal);
     await Promise.all([
-      waitForPlayable(video, request.signal),
+      ready,
       ...(media.source.audio ? [waitForPlayable(audio, request.signal)] : []),
     ]);
     if (!current()) return;
@@ -2010,7 +2019,22 @@ async function setPlayer(src: string, audioSrc?: string, isHls = false) {
   previewSource = undefined;
   seekControls.reset();
   sourceFailed = false;
+  sourceTimedOut = false;
+  hlsIssue = null;
   const generation = ++playerGeneration;
+  const hlsStream = isHls && loadedKind === 'stream';
+  const failHls = (cause: Error) => {
+    if (startup.signal.aborted || generation !== playerGeneration) return;
+    sourceFailed = true;
+    sourceTimedOut = cause.name === 'TimeoutError';
+    playerPriming = false;
+    startup.abort(cause);
+    hls?.stopLoad();
+    video.pause();
+    audio.pause();
+    video.hidden = true;
+    render();
+  };
   try {
     await preparePublicVideo(src);
   } catch {
@@ -2044,22 +2068,38 @@ async function setPlayer(src: string, audioSrc?: string, isHls = false) {
       hls = new Hls({ maxBufferLength: 30, backBufferLength: 15, enableWorker: false });
       const instance = hls;
       let recoveries = 0;
-      hls.loadSource(src);
-      hls.attachMedia(video);
       hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (generation !== playerGeneration || !data.fatal) return;
+        if (generation !== playerGeneration || startup.signal.aborted) return;
+        const code = data.response?.code;
+        hlsIssue = {
+          type: data.type,
+          detail: data.details,
+          ...(code && code >= 100 && code <= 599 ? { status: code } : {}),
+        };
+        if (!data.fatal) return;
         if (recoveries < 2 && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
           recoveries++;
-          instance.startLoad(video.currentTime, true);
+          if (
+            data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
+            data.details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT
+          )
+            instance.loadSource(src);
+          else instance.startLoad(video.currentTime, true);
         } else if (recoveries < 2 && data.type === Hls.ErrorTypes.MEDIA_ERROR) {
           recoveries++;
           instance.recoverMediaError();
-        } else toast('视频流加载失败：' + data.details);
+        } else if (hlsStream) failHls(new Error('视频流加载失败'));
+        else toast('视频流加载失败：' + data.details);
       });
+      hls.loadSource(src);
+      hls.attachMedia(video);
     } else video.src = src;
   } else video.src = src;
   if (!hls) video.load();
-  const firstFrame = waitForFirstVideoFrame(video, startup.signal).then(() => {
+  const firstFrameSignal = hlsStream
+    ? AbortSignal.any([startup.signal, AbortSignal.timeout(HLS_START_TIMEOUT_MS)])
+    : startup.signal;
+  const firstFrame = waitForFirstVideoFrame(video, firstFrameSignal).then(() => {
     if (!startup.signal.aborted && generation === playerGeneration && playerStartup === startup) {
       video.pause();
       playerPriming = false;
@@ -2076,7 +2116,9 @@ async function setPlayer(src: string, audioSrc?: string, isHls = false) {
       startNextWhenReady();
       render();
     })
-    .catch(() => {});
+    .catch((cause: Error) => {
+      if (hlsStream) failHls(cause);
+    });
   previewSource = { src, hls: isHls };
   movieSound.apply();
   // Some HEVC decoders do not submit a paused first frame. Prime one muted
@@ -3005,6 +3047,7 @@ $('copy-video-diagnostics').onclick = () => {
             boost: movieBoost.state,
           },
           sourceTimedOut,
+          hls: hlsIssue,
           corrections: { automaticSeeks, explicitSeeks },
           clock: playbackClock.diagnostics(performance.now()),
           provider: room?.media?.provider ?? null,
@@ -3633,6 +3676,7 @@ video.onloadedmetadata = () => {
 video.onloadeddata = () => {
   if (
     sourceFailed &&
+    !playerStartup?.signal.aborted &&
     video.readyState >= 2 &&
     !video.error &&
     !audio.error &&
